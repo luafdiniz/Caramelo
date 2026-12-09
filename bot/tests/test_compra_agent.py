@@ -95,5 +95,61 @@ pend3, msg3 = agent._compra_pending_and_confirm(
 check("no match → pending None", pend3 is None)
 check("message explains", "catálogo" in msg3.lower())
 
+print("test_model_produto_id_wins (semantic pick overrides fuzzy):")
+sheets.get_produtos = lambda sid, service=None: PRODUTOS
+# descricao 'leite' would fuzzy-match ALI-001, but the model picked ALI-002
+pend4, _ = agent._compra_pending_and_confirm({
+    "itens": [{"produto_id": "ali-002", "descricao": "leite", "qtde_embalagens": 1, "preco_total": 6}],
+    "fornecedor": "apoio",
+})
+check("model's produto_id used (ALI-002)", pend4 and pend4["matched"][0]["produto_id"] == "ALI-002")
+check("confidence alta on model pick", pend4 and pend4["matched"][0]["confidence"] == "alta")
+# bogus produto_id falls back to fuzzy on the descricao
+pend5, _ = agent._compra_pending_and_confirm({
+    "itens": [{"produto_id": "ZZZ-999", "descricao": "leite condensado", "qtde_embalagens": 1, "preco_total": 6}],
+})
+check("bogus id → fuzzy fallback (ALI-001)", pend5 and pend5["matched"][0]["produto_id"] == "ALI-001")
+
+
+print("test_heal_duplicate_id:")
+
+
+class _Exec:
+    def __init__(self, v): self.v = v
+    def execute(self): return self.v
+
+
+class _Values:
+    def __init__(self, col, updates): self.col = col; self.updates = updates
+    def get(self, spreadsheetId, range): return _Exec({"values": [[c] for c in self.col]})
+    def update(self, spreadsheetId, range, valueInputOption, body):
+        self.updates.append((range, body["values"][0][0])); return _Exec({})
+
+
+class _Svc:
+    def __init__(self, col):
+        self.updates = []
+        self._v = _Values(col, self.updates)
+
+    def spreadsheets(self):
+        v = self._v
+        return type("SS", (), {"values": lambda self: v})()
+
+
+RESP = lambda row: {"updates": {"updatedRange": f"Pedidos!A{row}:O{row}"}}
+
+s1 = _Svc(["id", "PED-001", "PED-002"])
+r1 = sheets.heal_duplicate_id(s1, "X", "Pedidos", RESP(3), "PED-002", "PED")
+check("unique id kept", r1 == "PED-002" and not s1.updates)
+
+s2 = _Svc(["id", "PED-002", "PED-002"])  # dup; my row (3) is the later one
+r2 = sheets.heal_duplicate_id(s2, "X", "Pedidos", RESP(3), "PED-002", "PED")
+check("later duplicate renumbered to PED-003", r2 == "PED-003")
+check("renumber wrote to my row A3", s2.updates == [("Pedidos!A3", "PED-003")])
+
+s3 = _Svc(["id", "PED-002", "PED-002"])  # dup; my row (2) is the earliest → keep
+r3 = sheets.heal_duplicate_id(s3, "X", "Pedidos", RESP(2), "PED-002", "PED")
+check("earliest occurrence keeps id", r3 == "PED-002" and not s3.updates)
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

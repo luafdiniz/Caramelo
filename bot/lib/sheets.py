@@ -5,6 +5,7 @@ Reads Produtos and Fornecedores (for matching) and appends rows to Compras.
 """
 
 import os
+import re
 import json
 from typing import Optional
 from google.oauth2 import service_account
@@ -98,6 +99,48 @@ def _next_id_for_prefix(spreadsheet_id: str, sheet_range: str, prefix: str, serv
             except (ValueError, IndexError):
                 continue
     return f"{prefix}-{max_n + 1:03d}"
+
+
+def heal_duplicate_id(service, spreadsheet_id, sheet_title, append_response,
+                      written_id, prefix) -> str:
+    """Best-effort safety net for exact-simultaneous writes.
+
+    The ID is max+1, so two concurrent appends can pick the SAME id (on separate
+    rows — append never loses a row). Right after writing, we re-check column A:
+    if the id appears more than once, the LATER row (not the earliest occurrence)
+    renumbers itself to a fresh unique id. Never raises — returns the final id.
+    """
+    try:
+        updated = (append_response or {}).get("updates", {}).get("updatedRange", "")
+        m = re.search(r"![A-Z]+(\d+)", updated)
+        if not m:
+            return written_id
+        my_row = int(m.group(1))
+        col = service.spreadsheets().values().get(
+            spreadsheetId=spreadsheet_id, range=f"{sheet_title}!A:A"
+        ).execute().get("values", [])
+        rows_with_id = [i + 1 for i, r in enumerate(col) if r and r[0] == written_id]
+        # Unique, or I'm the earliest occurrence → keep the id.
+        if len(rows_with_id) <= 1 or my_row == min(rows_with_id):
+            return written_id
+        # I'm a later duplicate → take a fresh unique id.
+        max_n = 0
+        for r in col:
+            if r and str(r[0]).startswith(f"{prefix}-"):
+                try:
+                    max_n = max(max_n, int(str(r[0]).split("-")[1]))
+                except (ValueError, IndexError):
+                    continue
+        new_id = f"{prefix}-{max_n + 1:03d}"
+        service.spreadsheets().values().update(
+            spreadsheetId=spreadsheet_id,
+            range=f"{sheet_title}!A{my_row}",
+            valueInputOption="RAW",
+            body={"values": [[new_id]]},
+        ).execute()
+        return new_id
+    except Exception:
+        return written_id
 
 
 def get_next_compra_id(spreadsheet_id: str, service=None) -> str:
@@ -217,7 +260,7 @@ def append_compra(
 
     # Atomic append — Google places the row at the end of the table, serialized,
     # so concurrent appends can't collide on the same row.
-    service.spreadsheets().values().append(
+    resp = service.spreadsheets().values().append(
         spreadsheetId=spreadsheet_id,
         range="Compras!A:M",
         valueInputOption="USER_ENTERED",
@@ -225,7 +268,8 @@ def append_compra(
         body={"values": row_data},
     ).execute()
 
-    return compra_id
+    # Heal a duplicate ID if a concurrent write grabbed the same C-NNN.
+    return heal_duplicate_id(service, spreadsheet_id, "Compras", resp, compra_id, "C")
 
 
 def append_preco_observado(

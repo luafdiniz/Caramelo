@@ -91,11 +91,12 @@ def create_pedido(
         "TRUE" if pago else "FALSE", tipo or "", endereco or "",
         data_entrega or "", faixa_horario or "", status or "confirmado", notas or "",
     ]
-    service.spreadsheets().values().append(
+    resp = service.spreadsheets().values().append(
         spreadsheetId=spreadsheet_id, range=f"{PEDIDOS_SHEET}!A:O",
         valueInputOption="USER_ENTERED", body={"values": [row]},
     ).execute()
-    return new_id
+    # Heal a duplicate ID if a concurrent write grabbed the same PED-NNN.
+    return sheets.heal_duplicate_id(service, spreadsheet_id, PEDIDOS_SHEET, resp, new_id, "PED")
 
 
 def get_pedidos(spreadsheet_id: str, service=None, apenas_abertos=False) -> list[dict]:

@@ -71,6 +71,22 @@ def _load_brain() -> str:
             brain += f"\n\n## Preços atuais (da planilha)\n{linhas}\n(Tamanhos sem preço aqui: pergunte ou avise, não chute.)"
     except Exception:
         pass
+    # Inject the insumos catalog so the model resolves purchase items itself
+    # ("leite conde" → Leite Condensado) without hand-maintained aliases.
+    try:
+        prods = sheets.get_produtos(_sid())
+        if prods:
+            linhas = "; ".join(f"{p['id']}={p.get('nome', '')}" for p in prods if p.get("id"))
+            brain += (
+                "\n\n## Catálogo de insumos (para registrar_compra)\n" + linhas +
+                "\nEntenda abreviações e erros de digitação com bom senso: 'leite conde' "
+                "é Leite Condensado (não integral), 'açucar'/'açúcar' é o mesmo, etc. "
+                "Ao registrar uma compra, preencha o campo **produto_id** de cada item "
+                "com o código EXATO do catálogo acima. Se o item claramente não existir "
+                "no catálogo, deixe produto_id vazio e avise que é um insumo novo."
+            )
+    except Exception:
+        pass
     brain += f"\n\nHoje é {date.today().isoformat()}."
     return brain
 
@@ -140,6 +156,7 @@ def _tools() -> list:
                         type="ARRAY",
                         description="itens comprados",
                         items=types.Schema(type="OBJECT", properties={
+                            "produto_id": types.Schema(type="STRING", description="código EXATO do catálogo de insumos (ex 'ALI-001') que corresponde a este item; deixe vazio só se não existir no catálogo"),
                             "descricao": types.Schema(type="STRING", description="nome do item como a dona falou, ex 'leite condensado'"),
                             "qtde_embalagens": types.Schema(type="NUMBER", description="quantas embalagens/unidades de venda, ex 2 latas = 2"),
                             "unidades_por_embalagem": types.Schema(type="NUMBER", description="itens por embalagem (ex pente de 30 ovos = 30; avulso = 1)"),
@@ -382,10 +399,18 @@ def _compra_pending_and_confirm(args: dict):
     forn_id = forn["id"] if forn else ""
     forn_nome = forn["nome"] if forn else (args.get("fornecedor") or "—")
 
+    by_id = {p["id"]: p for p in produtos if p.get("id")}
     matched, unmatched = [], []
     for it in args.get("itens") or []:
         desc = (it.get("descricao") or "").strip()
-        m = matcher.match_produto(desc, produtos) if desc else None
+        # 1) Trust the model's catalog pick (it resolves "leite conde" semantically),
+        #    but only if the id is real. 2) Fall back to the fuzzy matcher.
+        pid = (it.get("produto_id") or "").strip().upper()
+        m = None
+        if pid and pid in by_id:
+            m = {**by_id[pid], "match_confidence": "alta"}
+        if not m and desc:
+            m = matcher.match_produto(desc, produtos)
         if m:
             matched.append({
                 "produto_id": m["id"],
