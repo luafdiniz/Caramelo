@@ -17,6 +17,7 @@ from lib import telegram_client as tg
 from lib import orchestrator
 from lib import gemini
 from lib import feira_flow
+from lib import pedido_flow
 
 
 def _allowed_chat(chat_id: int) -> bool:
@@ -38,6 +39,11 @@ def _handle_free_text(chat_id: int, text: str) -> None:
         if feira_flow.handle_text(chat_id, text):
             return
 
+    # 1b. A pedido draft is open → this message answers/corrects it.
+    if pedido_flow.has_active_draft(chat_id):
+        if pedido_flow.handle_text(chat_id, text):
+            return
+
     # 2. Mid-compra interactive correction (item name / pack size / frete).
     if orchestrator.handle_text_hint(chat_id, text):
         return
@@ -53,6 +59,10 @@ def _handle_free_text(chat_id: int, text: str) -> None:
     if feira_flow.try_open_from_text(chat_id, text):
         return
 
+    # 4b. Natural-language order ("pedido da dona maria, 2 de 1kg...").
+    if pedido_flow.try_start_from_text(chat_id, text):
+        return
+
     # 5. Free-text purchase description (Gemini parses).
     if orchestrator.handle_text_receipt(chat_id, text):
         return
@@ -63,7 +73,8 @@ def _handle_free_text(chat_id: int, text: str) -> None:
         "📸 Manda foto/PDF/XML de nota, ou descreve a compra em texto "
         "(ex: <i>comprei 30 ovos na feira por 15 reais</i>).\n"
         "🎪 Pra vender numa feira: /feira (ex: <i>saindo pra feira, 30 pudins a R$18</i>).\n"
-        "Comandos: /novo /compra /feira /fechar /cancel /help",
+        "🎄 Pra anotar encomenda: /pedido (ex: <i>pedido da maria, 2 de 1kg, entrega dia 23</i>).\n"
+        "Comandos: /novo /compra /feira /fechar /pedido /pedidos /cancel /help",
     )
 
 
@@ -79,10 +90,13 @@ def _process_update(update: dict) -> None:
         photo = max(msg["photo"], key=lambda p: p.get("file_size", 0))
         try:
             image_bytes = tg.get_file_bytes(photo["file_id"])
-            # While a feira is open, a photo is a sale note (handwritten tally,
-            # pix receipt), not a purchase receipt.
+            # A photo belongs to whatever flow is open: a feira sale note, or a
+            # print added to an in-progress pedido. Otherwise it's a purchase
+            # receipt.
             if feira_flow.has_open_feira(chat_id):
                 feira_flow.handle_image(chat_id, image_bytes)
+            elif pedido_flow.has_active_draft(chat_id):
+                pedido_flow.handle_image(chat_id, image_bytes)
             else:
                 orchestrator.handle_photo(chat_id, photo["file_id"], image_bytes)
         except Exception as e:
@@ -154,6 +168,9 @@ def _process_update(update: dict) -> None:
                 "/feira — abrir feira (ex: <i>saindo pra feira, 30 pudins a R$18</i>)\n"
                 "/feira_status — ver o parcial\n"
                 "/fechar — encerrar e fazer o balanço\n\n"
+                "<b>Encomendas (pedidos):</b>\n"
+                "/pedido — anotar encomenda (ex: <i>pedido da maria, 2 de 1kg, entrega dia 23 à tarde, pix</i>)\n"
+                "/pedidos — listar pedidos em aberto\n\n"
                 "/cancel — abortar fluxo em andamento\n"
                 "/whoami — mostra seu chat id",
             )
@@ -178,6 +195,19 @@ def _process_update(update: dict) -> None:
             except Exception as e:
                 tg.send_message(chat_id, f"❌ Erro: <code>{e}</code>")
                 traceback.print_exc()
+        elif text.startswith("/pedidos"):
+            try:
+                pedido_flow.list_command(chat_id)
+            except Exception as e:
+                tg.send_message(chat_id, f"❌ Erro: <code>{e}</code>")
+                traceback.print_exc()
+        elif text.startswith("/pedido"):
+            try:
+                args = text[len("/pedido"):].strip()
+                pedido_flow.start_command(chat_id, args)
+            except Exception as e:
+                tg.send_message(chat_id, f"❌ Erro: <code>{e}</code>")
+                traceback.print_exc()
         elif text.startswith("/novo"):
             try:
                 orchestrator.start_novo_flow(chat_id)
@@ -192,10 +222,11 @@ def _process_update(update: dict) -> None:
                 traceback.print_exc()
         elif text.startswith("/cancel"):
             try:
-                # If a feira is open, /cancel aborts it; otherwise abort the
-                # current compra/novo interactive flow.
+                # /cancel aborts whatever is open: a feira, a pedido draft, or
+                # the current compra/novo interactive flow.
                 if not feira_flow.cancel_open_feira(chat_id):
-                    orchestrator.cancel_active_flow(chat_id)
+                    if not pedido_flow.cancel_draft(chat_id):
+                        orchestrator.cancel_active_flow(chat_id)
             except Exception as e:
                 tg.send_message(chat_id, f"❌ Erro: <code>{e}</code>")
                 traceback.print_exc()
@@ -220,6 +251,13 @@ def _process_update(update: dict) -> None:
             # everything else goes to the compra orchestrator.
             if parts and parts[0] in ("vundo", "vfecha", "vcont", "vmove"):
                 feira_flow.handle_callback(
+                    chat_id=chat_id,
+                    message_id=cb["message"]["message_id"],
+                    parts=parts,
+                    callback_query_id=cb["id"],
+                )
+            elif parts and parts[0] in ("pconf", "pedit", "pcancel"):
+                pedido_flow.handle_callback(
                     chat_id=chat_id,
                     message_id=cb["message"]["message_id"],
                     parts=parts,

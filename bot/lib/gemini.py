@@ -427,3 +427,73 @@ def parse_feira_image(image_bytes: bytes, produtos: list, mime_type: Optional[st
         config=types.GenerateContentConfig(temperature=0.1, response_mime_type="application/json"),
     )
     return _parse_json(response.text)
+
+
+# ============================================================================
+# Pedidos (encomendas) — runs on Gemini 2.5 Pro for better understanding of
+# messy, free-form order messages (and so the whole bot stays private once
+# billing is enabled on this key — privacy comes from the paid tier, not the
+# model).
+# ============================================================================
+
+PEDIDO_MODEL = "gemini-2.5-pro"
+
+PEDIDO_PROMPT = """Você interpreta o recado de uma ENCOMENDA de pudim que a dona do negócio recebeu (texto, áudio transcrito, ou print de conversa) e extrai os dados do pedido.
+
+Tamanhos vendidos: {tamanhos_str}
+
+Retorne APENAS um JSON válido:
+
+{{
+  "is_pedido": true,                 // false se a mensagem NÃO for um pedido (saudação, dúvida, etc.)
+  "cliente_nome": "Dona Maria",      // nome de quem pediu; "" se não disser
+  "contato": "",                     // telefone/whatsapp se aparecer; senão ""
+  "tamanhos": [                      // itens pedidos, por tamanho
+    {{"tamanho": "1kg", "qtde": 2}},
+    {{"tamanho": "500g", "qtde": 1}}
+  ],
+  "itens_texto": "2× 1kg, 1× 500g",  // resumo legível do que foi pedido
+  "tipo": "entrega",                 // "entrega" | "retirada" | "" se não disser
+  "endereco": "Rua X, 10",           // só se entrega e se disser; senão ""
+  "data_entrega": "2026-12-23",      // dia pra receber, em YYYY-MM-DD; "" se não disser
+  "faixa_horario": "14h-18h",        // faixa de horário; "de manhã"/"à tarde" ok; "" se não disser
+  "forma_pagamento": "pix",          // "pix" | "dinheiro" | "cartao" | "" se não disser
+  "pago": false,                     // true só se disser que já pagou
+  "notas": ""                        // observação curta (ex: "sem calda"), senão ""
+}}
+
+Regras:
+- tamanho: normalize pra "200g", "500g", "1kg", "40g". "um quilo"->"1kg", "meio quilo"->"500g".
+- datas relativas resolva pela data de hoje: "dia 23"->próximo dia 23; "véspera de natal"->24/12; "natal"->25/12; "sábado"->próximo sábado. Hoje é {today}.
+- "retira"/"busca"/"pega aqui" -> tipo "retirada" (endereço fica ""). "entrega"/"leva"/"manda" -> "entrega".
+- "pix"/"piques"->pix; "dinheiro"->dinheiro; "cartão"/"cartao"->cartao.
+- Não invente: campo não mencionado fica "" (ou [] / false). NÃO chute endereço, data ou horário.
+"""
+
+
+def parse_pedido(text: str, tamanhos: list, today: Optional[str] = None,
+                 image_bytes: Optional[bytes] = None, mime_type: Optional[str] = None,
+                 api_key: Optional[str] = None) -> dict:
+    """Extract an order from a free-form message (text, transcribed audio, or an
+    image/print). `tamanhos` is the list of sizes offered (for normalization).
+    Runs on Gemini 2.5 Pro. See PEDIDO_PROMPT for the output shape."""
+    client = _client(api_key)
+    if today is None:
+        from datetime import date
+        today = date.today().isoformat()
+    tam_str = ", ".join(tamanhos) if tamanhos else "200g, 500g, 1kg, 40g"
+    prompt = PEDIDO_PROMPT.format(tamanhos_str=tam_str, today=today)
+    contents: list = []
+    if image_bytes is not None:
+        contents.append(types.Part.from_bytes(
+            data=image_bytes, mime_type=mime_type or _sniff_mime(image_bytes)))
+        prompt += "\n\nA mensagem é uma IMAGEM (print de conversa / recado). Extraia o pedido dela."
+    if text:
+        prompt += f'\n\nMensagem:\n"""\n{text}\n"""'
+    contents.append(prompt)
+    response = client.models.generate_content(
+        model=PEDIDO_MODEL,
+        contents=contents,
+        config=types.GenerateContentConfig(temperature=0.1, response_mime_type="application/json"),
+    )
+    return _parse_json(response.text)

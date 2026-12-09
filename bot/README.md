@@ -1,11 +1,14 @@
 # Pudim Caramelo Bot
 
-Telegram bot with two jobs:
+Telegram bot with three jobs:
 
 1. **Compras (insumos)** — reads receipt photos/PDFs/XML and adds purchases to
    the Google Sheets `Compras` tab.
 2. **Modo Feira (vendas)** — tracks pudding sales during a street fair, by text,
    audio, or image, and produces a closing balance.
+3. **Pedidos (encomendas)** — conversational order intake (Gemini 2.5 Pro):
+   understands a free-form order, asks for whatever's missing, confirms, then
+   writes to the `Pedidos` tab. `/pedido` to add, `/pedidos` to list open ones.
 
 ## How it works
 
@@ -31,6 +34,26 @@ Feira:    /feira (or "saindo pra feira, 30 a R$18") opens an event. While open,
   per sale), auto-created on first use. Customer names live in the sheet only —
   never committed to the repo.
 - Commands: `/feira`, `/feira_status`, `/fechar`, `/cancel`.
+
+### Pedidos (encomendas)
+
+- **Start:** `/pedido` or natural text/audio mentioning "pedido"/"encomenda"
+  (e.g. *"pedido da dona maria, 2 de 1kg e 1 de 500g, entrega na rua X 10, dia
+  23 à tarde, paga no pix"*).
+- **Conversational:** the bot (Gemini 2.5 Pro) extracts the fields and **asks
+  for whatever is missing** (address, day, time window...). Reply by text, 🎤
+  audio, or 📷 a print of the WhatsApp order.
+- **Confirm before save:** shows a card with everything it understood (incl. the
+  total, auto-computed from `Tamanhos` prices) → `✅ Confirmar` / `✏️ Corrigir`
+  / `❌ Cancelar`. Nothing is written until confirmed.
+- **Persistence:** tab `Pedidos` (one row per order), auto-created on first use.
+  Customer name/address are free text — no cliente cadastro. The in-progress
+  draft lives in `_BotState` (flow=`pedido`) so the conversation can span
+  several messages.
+- **Model/privacy:** runs on `gemini-2.5-pro`. Privacy (Google not training on
+  the data) comes from enabling **billing** on the Gemini key (paid tier), not
+  from the model — and it then covers every flow, since it's the same key.
+- Commands: `/pedido`, `/pedidos`, `/cancel`.
 
 ## Setup steps
 
