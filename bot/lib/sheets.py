@@ -183,16 +183,21 @@ def append_compra(
     `frete` and `desconto` totals are stored in columns L/M of every row of
     the same Compra batch for audit.
 
-    Total_Unidades and Preco_Unitario are written as formulas so they recalculate.
+    Total_Unidades (H) and Preco_Unitario (J) are computed in Python and written as
+    values. We use the atomic `values.append` (INSERT_ROWS) rather than reading the
+    length and updating a computed row — so two purchases written at the same time
+    (e.g. Luiza and Fila at once) land on separate rows and never overwrite each
+    other. (Formulas were dropped because they'd need the row number, which append
+    doesn't know in advance; the computed values are equivalent.)
     """
     service = service or get_service()
     compra_id = get_next_compra_id(spreadsheet_id, service=service)
 
-    # Find next empty row
-    result = service.spreadsheets().values().get(
-        spreadsheetId=spreadsheet_id, range="Compras!A:A"
-    ).execute()
-    next_row = len(result.get("values", [])) + 1
+    try:
+        total_unid = float(qtde_embalagens or 0) * float(unidades_por_embalagem or 0)
+    except (TypeError, ValueError):
+        total_unid = 0.0
+    preco_unit = round(preco_total / total_unid, 4) if total_unid else 0
 
     row_data = [[
         compra_id,
@@ -202,18 +207,21 @@ def append_compra(
         marca or "",
         qtde_embalagens,
         unidades_por_embalagem,
-        f"=F{next_row}*G{next_row}",
+        total_unid,       # H (= qtde × unid/emb), as a value
         preco_total,
-        f"=IF(H{next_row}>0;I{next_row}/H{next_row};0)",
+        preco_unit,       # J (= preço_total / total_unid), as a value
         notas or "",
         frete if frete else "",
         desconto if desconto else "",
     ]]
 
-    service.spreadsheets().values().update(
+    # Atomic append — Google places the row at the end of the table, serialized,
+    # so concurrent appends can't collide on the same row.
+    service.spreadsheets().values().append(
         spreadsheetId=spreadsheet_id,
-        range=f"Compras!A{next_row}",
+        range="Compras!A:M",
         valueInputOption="USER_ENTERED",
+        insertDataOption="INSERT_ROWS",
         body={"values": row_data},
     ).execute()
 
