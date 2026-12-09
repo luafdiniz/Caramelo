@@ -5,7 +5,7 @@
       "src": "bot/api/webhook.py",
       "use": "@vercel/python",
       "config": {
-        "includeFiles": "bot/lib/**"
+        "includeFiles": ["bot/lib/**", "bot/agent_brain.md"]
       }
     }
   ],

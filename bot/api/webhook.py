@@ -18,6 +18,7 @@ from lib import orchestrator
 from lib import gemini
 from lib import feira_flow
 from lib import pedido_flow
+from lib import agent
 
 
 def _allowed_chat(chat_id: int) -> bool:
@@ -30,25 +31,21 @@ def _allowed_chat(chat_id: int) -> bool:
 
 def _handle_free_text(chat_id: int, text: str) -> None:
     """
-    Route a free-text message (typed or transcribed from audio) through the
-    pipeline: open feira > feira sale > compra-correction > incluir > open feira
-    from text > purchase description > default help.
+    Route a free-text message (typed or transcribed from audio). Fast/structured
+    flows keep priority (open feira, mid-compra correction, incluir, feira
+    opening); everything else goes to the conversational assistant, which talks
+    naturally and handles pedidos + questions, confirming before it writes.
     """
-    # 1. A feira is open → everything is a sale/closing/status.
+    # 1. A feira is open → everything is a sale/closing/status (fast button mode).
     if feira_flow.has_open_feira(chat_id):
         if feira_flow.handle_text(chat_id, text):
             return
 
-    # 1b. A pedido draft is open → this message answers/corrects it.
-    if pedido_flow.has_active_draft(chat_id):
-        if pedido_flow.handle_text(chat_id, text):
-            return
-
-    # 2. Mid-compra interactive correction (item name / pack size / frete).
+    # 2. Mid-compra/novo interactive correction (item name / pack size / frete).
     if orchestrator.handle_text_hint(chat_id, text):
         return
 
-    # 3. "incluir N" — revive a skipped receipt item.
+    # 3. "incluir N" — revive a skipped receipt item (NF review flow).
     import re
     m = re.match(r"^(?:incluir|include|\+)\s*(\d+)\s*$", text, re.IGNORECASE)
     if m:
@@ -59,23 +56,8 @@ def _handle_free_text(chat_id: int, text: str) -> None:
     if feira_flow.try_open_from_text(chat_id, text):
         return
 
-    # 4b. Natural-language order ("pedido da dona maria, 2 de 1kg...").
-    if pedido_flow.try_start_from_text(chat_id, text):
-        return
-
-    # 5. Free-text purchase description (Gemini parses).
-    if orchestrator.handle_text_receipt(chat_id, text):
-        return
-
-    # 6. Fallback help.
-    tg.send_message(
-        chat_id,
-        "📸 Manda foto/PDF/XML de nota, ou descreve a compra em texto "
-        "(ex: <i>comprei 30 ovos na feira por 15 reais</i>).\n"
-        "🎪 Pra vender numa feira: /feira (ex: <i>saindo pra feira, 30 pudins a R$18</i>).\n"
-        "🎄 Pra anotar encomenda: /pedido (ex: <i>pedido da maria, 2 de 1kg, entrega dia 23</i>).\n"
-        "Comandos: /novo /compra /feira /fechar /pedido /pedidos /cancel /help",
-    )
+    # 5. Everything else → the conversational assistant (pedidos, questions, chat).
+    agent.handle(chat_id, text)
 
 
 def _process_update(update: dict) -> None:
@@ -90,13 +72,10 @@ def _process_update(update: dict) -> None:
         photo = max(msg["photo"], key=lambda p: p.get("file_size", 0))
         try:
             image_bytes = tg.get_file_bytes(photo["file_id"])
-            # A photo belongs to whatever flow is open: a feira sale note, or a
-            # print added to an in-progress pedido. Otherwise it's a purchase
-            # receipt.
+            # While a feira is open, a photo is a sale note; otherwise it's a
+            # purchase receipt (NF). (Order prints: type/voice the order instead.)
             if feira_flow.has_open_feira(chat_id):
                 feira_flow.handle_image(chat_id, image_bytes)
-            elif pedido_flow.has_active_draft(chat_id):
-                pedido_flow.handle_image(chat_id, image_bytes)
             else:
                 orchestrator.handle_photo(chat_id, photo["file_id"], image_bytes)
         except Exception as e:
@@ -156,23 +135,19 @@ def _process_update(update: dict) -> None:
         if text.startswith("/start") or text.startswith("/help"):
             tg.send_message(
                 chat_id,
-                "<b>Pudim Caramelo Bot</b> 🍮\n\n"
-                "📷 Foto / 📄 PDF → leitura de nota via IA\n"
-                "📄 XML NF-e → leitura estruturada (mais precisa)\n"
-                "🎤 Áudio → transcrevo e interpreto\n\n"
-                "<b>Compras (insumos):</b>\n"
-                "/novo — cadastrar produto sem nota\n"
-                "/compra — registrar compra sem nota\n"
-                "<code>incluir N</code> — re-revisar item N da última nota\n\n"
-                "<b>Vendas na feira:</b>\n"
-                "/feira — abrir feira (ex: <i>saindo pra feira, 30 pudins a R$18</i>)\n"
-                "/feira_status — ver o parcial\n"
-                "/fechar — encerrar e fazer o balanço\n\n"
-                "<b>Encomendas (pedidos):</b>\n"
-                "/pedido — anotar encomenda (ex: <i>pedido da maria, 2 de 1kg, entrega dia 23 à tarde, pix</i>)\n"
-                "/pedidos — listar pedidos em aberto\n\n"
-                "/cancel — abortar fluxo em andamento\n"
-                "/whoami — mostra seu chat id",
+                "<b>Pudim Caramelo</b> 🍮\n\n"
+                "Pode falar comigo normal — por texto ou 🎤 áudio. Eu entendo "
+                "encomendas, respondo preços e pedidos em aberto, e pergunto o "
+                "que faltar. Antes de gravar qualquer coisa, eu confirmo com você.\n\n"
+                "Ex: <i>pedido da dona maria, 2 de 1kg e 1 de 500g, entrega na rua X 10, "
+                "dia 23 à tarde, paga no pix</i>\n\n"
+                "<b>Atalhos:</b>\n"
+                "/pedidos — listar encomendas em aberto\n"
+                "/feira — abrir feira (venda de balcão) · /fechar — encerrar\n"
+                "/compra — registrar compra de insumo · /novo — novo produto\n"
+                "(compra de insumo também pela 📷 foto da nota)\n"
+                "/cancel — descartar o que está em andamento\n"
+                "/whoami — seu chat id",
             )
         elif text.startswith("/whoami"):
             tg.send_message(chat_id, f"Seu chat_id: <code>{chat_id}</code>")
@@ -204,7 +179,15 @@ def _process_update(update: dict) -> None:
         elif text.startswith("/pedido"):
             try:
                 args = text[len("/pedido"):].strip()
-                pedido_flow.start_command(chat_id, args)
+                if args:
+                    agent.handle(chat_id, args)
+                else:
+                    tg.send_message(
+                        chat_id,
+                        "🎄 Pode me contar a encomenda naturalmente, ex:\n"
+                        "<i>pedido da dona maria, 2 de 1kg e 1 de 500g, entrega na rua X 10, "
+                        "dia 23 à tarde, paga no pix</i>\n\nTexto ou áudio. O que faltar eu pergunto.",
+                    )
             except Exception as e:
                 tg.send_message(chat_id, f"❌ Erro: <code>{e}</code>")
                 traceback.print_exc()
@@ -222,11 +205,12 @@ def _process_update(update: dict) -> None:
                 traceback.print_exc()
         elif text.startswith("/cancel"):
             try:
-                # /cancel aborts whatever is open: a feira, a pedido draft, or
-                # the current compra/novo interactive flow.
+                # /cancel aborts whatever is open: a feira, a pedido draft, the
+                # current compra/novo flow, and clears the assistant's memory.
                 if not feira_flow.cancel_open_feira(chat_id):
                     if not pedido_flow.cancel_draft(chat_id):
                         orchestrator.cancel_active_flow(chat_id)
+                agent.reset(chat_id)
             except Exception as e:
                 tg.send_message(chat_id, f"❌ Erro: <code>{e}</code>")
                 traceback.print_exc()

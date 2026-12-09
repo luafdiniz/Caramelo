@@ -1,0 +1,346 @@
+"""Conversational assistant for the Pudim Caramelo bot (Gemini 2.5 Pro).
+
+A real assistant instead of a button/flow chatbot: it reads an editable "brain"
+(agent_brain.md) that tells it who it is, the business context, where things get
+saved, and its limitations; it holds the recent conversation in memory; and it
+decides on its own which tool to call. Writes are confirm-gated — a tool call to
+register a pedido is NOT executed; the assistant shows a one-line summary and
+only writes after the next message confirms ("sim").
+
+Deliberately tool-limited (v1): registrar_pedido (gated), consultar_precos,
+listar_pedidos. Compras (nota/`/compra`) and feira (`/feira`) stay on their own
+flows — the brain tells the assistant to point the user there.
+
+Serverless note: the Vercel webhook has a short timeout and Pro is slow, so the
+loop runs at most 2 model calls per message (converse, or one tool round-trip).
+"""
+
+from __future__ import annotations
+
+import os
+import json
+from datetime import date
+
+from google import genai
+from google.genai import types
+
+from . import pedido, state, sheets, telegram_client as tg
+
+
+AGENT_MODEL = "gemini-2.5-pro"
+_BRAIN_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agent_brain.md")
+_MAX_HISTORY = 10  # user+model turns kept for context
+
+
+def _sid() -> str:
+    return os.environ["SPREADSHEET_ID"]
+
+
+def _client() -> "genai.Client":
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
+        raise RuntimeError("GEMINI_API_KEY not configured")
+    return genai.Client(api_key=key)
+
+
+# ============================================================================
+# Brain (editable instructions + live prices)
+# ============================================================================
+
+def _load_brain() -> str:
+    try:
+        with open(_BRAIN_PATH, encoding="utf-8") as f:
+            brain = f.read()
+    except OSError:
+        brain = (
+            "Você é o assistente do Pudim Caramelo (negócio caseiro de pudim). "
+            "Fale pt-BR, curto e humano. Você registra ENCOMENDAS (pedidos) via a "
+            "ferramenta registrar_pedido — precisa de cliente, itens, entrega/retirada, "
+            "dia e faixa de horário (endereço se entrega); pergunte o que faltar e "
+            "SEMPRE confirme numa linha antes de gravar. Pode consultar preços e listar "
+            "pedidos. Você NÃO registra compras de insumo (peça a foto da nota ou /compra) "
+            "nem vendas de feira (use /feira). Não invente dados."
+        )
+    try:
+        precos = pedido.get_tamanho_precos(_sid())
+        if precos:
+            linhas = "; ".join(f"{k} = R$ {v:.2f}" for k, v in precos.items())
+            brain += f"\n\n## Preços atuais (da planilha)\n{linhas}\n(Tamanhos sem preço aqui: pergunte ou avise, não chute.)"
+    except Exception:
+        pass
+    brain += f"\n\nHoje é {date.today().isoformat()}."
+    return brain
+
+
+# ============================================================================
+# Tools
+# ============================================================================
+
+def _tools() -> list:
+    return [types.Tool(function_declarations=[
+        types.FunctionDeclaration(
+            name="registrar_pedido",
+            description="Registra uma encomenda na planilha (aba Pedidos). NÃO chame até ter cliente, itens, entrega/retirada, dia e faixa de horário (e endereço se entrega). O registro só é gravado após a dona confirmar.",
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "cliente_nome": types.Schema(type="STRING"),
+                    "contato": types.Schema(type="STRING"),
+                    "itens": types.Schema(type="STRING", description="resumo legível, ex '2× 1kg, 1× 500g'"),
+                    "tamanhos": types.Schema(
+                        type="ARRAY",
+                        description="itens estruturados pra calcular o valor",
+                        items=types.Schema(type="OBJECT", properties={
+                            "tamanho": types.Schema(type="STRING"),
+                            "qtde": types.Schema(type="INTEGER"),
+                        }),
+                    ),
+                    "tipo": types.Schema(type="STRING", description="entrega ou retirada"),
+                    "endereco": types.Schema(type="STRING"),
+                    "data_entrega": types.Schema(type="STRING", description="YYYY-MM-DD"),
+                    "faixa_horario": types.Schema(type="STRING"),
+                    "forma_pagamento": types.Schema(type="STRING", description="pix, dinheiro ou cartao"),
+                    "pago": types.Schema(type="BOOLEAN"),
+                    "notas": types.Schema(type="STRING"),
+                },
+                required=["cliente_nome", "itens", "tipo", "data_entrega", "faixa_horario"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="consultar_precos",
+            description="Retorna os tamanhos de pudim e seus preços atuais.",
+            parameters=types.Schema(type="OBJECT", properties={}),
+        ),
+        types.FunctionDeclaration(
+            name="listar_pedidos",
+            description="Lista os pedidos em aberto (não entregues nem cancelados).",
+            parameters=types.Schema(type="OBJECT", properties={}),
+        ),
+    ])]
+
+
+def _run_read_tool(name: str, args: dict) -> dict:
+    """Execute a read-only tool and return a JSON-able result for the model."""
+    if name == "consultar_precos":
+        return {"precos": pedido.get_tamanho_precos(_sid())}
+    if name == "listar_pedidos":
+        ps = pedido.get_pedidos(_sid(), apenas_abertos=True)
+        return {"pedidos": [
+            {"id": p["id"], "cliente": p["cliente_nome"], "itens": p["itens"],
+             "tipo": p["tipo"], "dia": p["data_entrega"], "horario": p["faixa_horario"],
+             "pago": p["pago"], "valor": p["valor_total"]}
+            for p in ps
+        ]}
+    return {"erro": f"ferramenta desconhecida: {name}"}
+
+
+# ============================================================================
+# Memory (in _BotState, flow="agent")
+# ============================================================================
+
+def _load_mem(chat_id: int, service=None):
+    """Return (state_id, payload) for this chat's agent memory, or (None, None)."""
+    service = service or sheets.get_service()
+    result = service.spreadsheets().values().get(
+        spreadsheetId=_sid(), range=f"{state.STATE_SHEET}!A:D"
+    ).execute()
+    chat_str = str(chat_id)
+    for r in reversed(result.get("values", [])):
+        if len(r) < 4 or r[3] != chat_str or not r[2] or r[2] == "CONSUMED":
+            continue
+        try:
+            payload = json.loads(r[2])
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if payload.get("flow") == "agent":
+            return r[0], payload
+    return None, None
+
+
+def _save_mem(chat_id: int, payload: dict, old_sid=None, service=None) -> str:
+    service = service or sheets.get_service()
+    if old_sid:
+        state.delete_state(_sid(), old_sid, service=service)
+    # cap history
+    hist = payload.get("history", [])
+    payload["history"] = hist[-_MAX_HISTORY:]
+    return state.save_state(_sid(), payload, chat_id=chat_id, service=service)
+
+
+def _history_to_contents(history: list) -> list:
+    out = []
+    for turn in history:
+        role = turn.get("role")
+        text = turn.get("text") or ""
+        if role in ("user", "model") and text:
+            out.append(types.Content(role=role, parts=[types.Part.from_text(text=text)]))
+    return out
+
+
+# ============================================================================
+# Confirm-gated write
+# ============================================================================
+
+def _confirm_line(args: dict) -> str:
+    tipo = (args.get("tipo") or "").lower()
+    local = f"entrega em {args.get('endereco') or '?'}" if tipo == "entrega" else "retirada"
+    valor, _, sem = pedido.compute_valor(args.get("tamanhos") or [], _safe_precos())
+    valor_str = f" · R$ {valor:.2f}".replace(".", ",") if valor else ""
+    pg = args.get("forma_pagamento") or "a combinar"
+    pago = " (já pago)" if args.get("pago") else ""
+    return (
+        f"Fecho o pedido? 🎄\n"
+        f"👤 {args.get('cliente_nome') or '?'}\n"
+        f"🍮 {args.get('itens') or '?'}{valor_str}\n"
+        f"📦 {local}\n"
+        f"📅 {args.get('data_entrega') or '?'} · {args.get('faixa_horario') or '?'}\n"
+        f"💳 {pg}{pago}\n\n"
+        f"Responde <b>sim</b> pra gravar (ou diga o que corrigir)."
+    )
+
+
+def _safe_precos() -> dict:
+    try:
+        return pedido.get_tamanho_precos(_sid())
+    except Exception:
+        return {}
+
+
+def _commit_pedido(args: dict) -> str:
+    valor, qtde, _ = pedido.compute_valor(args.get("tamanhos") or [], _safe_precos())
+    return pedido.create_pedido(
+        _sid(),
+        cliente_nome=args.get("cliente_nome") or "",
+        itens=args.get("itens") or "",
+        tipo=(args.get("tipo") or "retirada").lower(),
+        data_entrega=args.get("data_entrega") or "",
+        faixa_horario=args.get("faixa_horario") or "",
+        contato=args.get("contato") or "",
+        qtde_total=qtde or "",
+        valor_total=valor or "",
+        forma_pagamento=(args.get("forma_pagamento") or "").lower(),
+        pago=bool(args.get("pago")),
+        endereco=args.get("endereco") or "",
+        notas=args.get("notas") or "",
+    )
+
+
+_YES = {"sim", "s", "isso", "pode", "confirma", "confirmar", "fechado", "fecha", "ok", "pode gravar", "👍", "aham", "é isso"}
+
+
+# ============================================================================
+# Entry point
+# ============================================================================
+
+def handle(chat_id: int, text: str) -> None:
+    """Handle one message as the conversational assistant."""
+    service = sheets.get_service()
+    sid, mem = _load_mem(chat_id, service=service)
+    mem = mem or {"flow": "agent", "history": [], "pending": None}
+
+    # Pending write awaiting confirmation?
+    pending = mem.get("pending")
+    if pending:
+        low = text.strip().lower()
+        if low in _YES or low.startswith("sim"):
+            try:
+                pid = _commit_pedido(pending["args"])
+                reply = f"✅ Pedido <b>{pid}</b> gravado!"
+            except Exception as e:
+                reply = f"❌ Deu erro pra gravar: <code>{tg._esc(e) if hasattr(tg,'_esc') else e}</code>"
+            mem["pending"] = None
+            mem["history"] = mem.get("history", []) + [{"role": "user", "text": text}, {"role": "model", "text": reply}]
+            _save_mem(chat_id, mem, old_sid=sid, service=service)
+            tg.send_message(chat_id, reply)
+            return
+        # Not a yes → drop the pending and let the model handle the new message
+        # (likely a correction); fall through.
+        mem["pending"] = None
+
+    # Build request
+    contents = _history_to_contents(mem.get("history", []))
+    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=text)]))
+    config = types.GenerateContentConfig(
+        system_instruction=_load_brain(),
+        tools=_tools(),
+        temperature=0.3,
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+    )
+    client = _client()
+
+    try:
+        resp = client.models.generate_content(model=AGENT_MODEL, contents=contents, config=config)
+    except Exception as e:
+        tg.send_message(chat_id, f"❌ Tive um problema pra pensar aqui: <code>{e}</code>")
+        return
+
+    fc, pre_text = _extract_call(resp)
+
+    # Write tool → gate (do NOT execute; confirm first)
+    if fc and fc["name"] == "registrar_pedido":
+        mem["pending"] = {"tool": "registrar_pedido", "args": fc["args"]}
+        line = _confirm_line(fc["args"])
+        mem["history"] = mem.get("history", []) + [{"role": "user", "text": text}, {"role": "model", "text": line}]
+        _save_mem(chat_id, mem, old_sid=sid, service=service)
+        tg.send_message(chat_id, line)
+        return
+
+    # Read tool → execute + one more call for the final answer
+    if fc:
+        try:
+            result = _run_read_tool(fc["name"], fc["args"])
+            contents.append(resp.candidates[0].content)
+            contents.append(types.Content(role="tool", parts=[
+                types.Part.from_function_response(name=fc["name"], response=result)
+            ]))
+            resp2 = client.models.generate_content(model=AGENT_MODEL, contents=contents, config=config)
+            reply = _plain_text(resp2) or "Pronto."
+        except Exception as e:
+            reply = f"❌ Erro consultando: <code>{e}</code>"
+        mem["history"] = mem.get("history", []) + [{"role": "user", "text": text}, {"role": "model", "text": reply}]
+        _save_mem(chat_id, mem, old_sid=sid, service=service)
+        tg.send_message(chat_id, reply)
+        return
+
+    # Plain conversational reply
+    reply = pre_text or "Não entendi direito — pode repetir?"
+    mem["history"] = mem.get("history", []) + [{"role": "user", "text": text}, {"role": "model", "text": reply}]
+    _save_mem(chat_id, mem, old_sid=sid, service=service)
+    tg.send_message(chat_id, reply)
+
+
+def reset(chat_id: int) -> None:
+    """Forget the conversation (used by /cancel / /novo chat)."""
+    sid, _ = _load_mem(chat_id)
+    if sid:
+        state.delete_state(_sid(), sid)
+
+
+# ============================================================================
+# Response parsing
+# ============================================================================
+
+def _extract_call(resp):
+    """Return (function_call_dict|None, leading_text). function_call_dict is
+    {'name','args'}."""
+    try:
+        parts = resp.candidates[0].content.parts or []
+    except (AttributeError, IndexError, TypeError):
+        return None, ""
+    text_bits = []
+    for p in parts:
+        fc = getattr(p, "function_call", None)
+        if fc and getattr(fc, "name", None):
+            return {"name": fc.name, "args": dict(fc.args or {})}, " ".join(text_bits).strip()
+        t = getattr(p, "text", None)
+        if t:
+            text_bits.append(t)
+    return None, " ".join(text_bits).strip()
+
+
+def _plain_text(resp) -> str:
+    try:
+        parts = resp.candidates[0].content.parts or []
+    except (AttributeError, IndexError, TypeError):
+        return ""
+    return " ".join(getattr(p, "text", "") or "" for p in parts).strip()

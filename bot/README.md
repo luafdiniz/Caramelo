@@ -35,25 +35,30 @@ Feira:    /feira (or "saindo pra feira, 30 a R$18") opens an event. While open,
   never committed to the repo.
 - Commands: `/feira`, `/feira_status`, `/fechar`, `/cancel`.
 
-### Pedidos (encomendas)
+### Assistente conversacional (pedidos + conversa) — `lib/agent.py`
 
-- **Start:** `/pedido` or natural text/audio mentioning "pedido"/"encomenda"
-  (e.g. *"pedido da dona maria, 2 de 1kg e 1 de 500g, entrega na rua X 10, dia
-  23 à tarde, paga no pix"*).
-- **Conversational:** the bot (Gemini 2.5 Pro) extracts the fields and **asks
-  for whatever is missing** (address, day, time window...). Reply by text, 🎤
-  audio, or 📷 a print of the WhatsApp order.
-- **Confirm before save:** shows a card with everything it understood (incl. the
-  total, auto-computed from `Tamanhos` prices) → `✅ Confirmar` / `✏️ Corrigir`
-  / `❌ Cancelar`. Nothing is written until confirmed.
-- **Persistence:** tab `Pedidos` (one row per order), auto-created on first use.
-  Customer name/address are free text — no cliente cadastro. The in-progress
-  draft lives in `_BotState` (flow=`pedido`) so the conversation can span
-  several messages.
-- **Model/privacy:** runs on `gemini-2.5-pro`. Privacy (Google not training on
-  the data) comes from enabling **billing** on the Gemini key (paid tier), not
-  from the model — and it then covers every flow, since it's the same key.
-- Commands: `/pedido`, `/pedidos`, `/cancel`.
+The default handler for free text/audio (when no feira/compra flow is active) is
+a **conversational assistant** on `gemini-2.5-pro`, not a button flow. You just
+talk to it.
+
+- **Brain:** `bot/agent_brain.md` — an **editable** instructions file (identity,
+  business context, where things save, limitations). This is the "training": edit
+  the file to change behavior. Live `Tamanhos` prices are injected into it each
+  turn. Bundled to Vercel via `includeFiles` in the root `vercel.json`.
+- **Tools (v1):** `registrar_pedido` (write, **confirm-gated**), `consultar_precos`,
+  `listar_pedidos`. The model decides which to call.
+- **Confirm before write:** a `registrar_pedido` call is NOT executed — the
+  assistant replies with a one-line summary and only writes after the next
+  message confirms ("sim"). Not buttons; a conversational yes.
+- **Memory:** recent turns live in `_BotState` (flow=`agent`) so it stays
+  contextual across messages (incl. fornada context you tell it).
+- **Limits (it says so, doesn't fake):** compras de insumo → `/compra` or NF
+  photo; feira → `/feira`. Those keep their own flows underneath as a safety net.
+- **Serverless:** ≤2 model calls per message (Vercel timeout; Pro is slow).
+- **Privacy:** paid tier (billing on the Gemini key) is what stops Google
+  training on the data — not the model; it covers every flow (same key).
+- Commands: `/pedidos` (list open), `/pedido <texto>` (shortcut into the chat),
+  `/cancel` (also clears the assistant's memory).
 
 ## Setup steps
 
