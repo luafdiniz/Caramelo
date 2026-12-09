@@ -287,17 +287,28 @@ def handle(chat_id: int, text: str) -> None:
         tg.send_message(chat_id, line)
         return
 
-    # Read tool → execute + one more call for the final answer
+    # Read tool → execute + one more call for the final answer.
+    # Gemini 3 requires a thought_signature to replay a functionCall part in
+    # history, which the old SDK (google.genai 0.3.0) drops → 400. So instead of
+    # a formal function-response round-trip, we run the tool and feed its result
+    # back as plain text, asking for a natural answer. The second call has NO
+    # tools, so there's no function-call protocol (and no re-call loop).
     if fc:
         try:
             result = _run_read_tool(fc["name"], fc["args"])
-            contents.append(resp.candidates[0].content)
-            # Gemini only accepts roles "user" and "model" — the function
-            # response goes back as a "user" turn (not "tool", which 400s).
-            contents.append(types.Content(role="user", parts=[
-                types.Part.from_function_response(name=fc["name"], response=result)
-            ]))
-            resp2 = client.models.generate_content(model=AGENT_MODEL, contents=contents, config=config)
+            contents.append(types.Content(role="user", parts=[types.Part.from_text(
+                text=(
+                    f"[dados da ferramenta {fc['name']}]:\n"
+                    f"{json.dumps(result, ensure_ascii=False)}\n\n"
+                    "Responda a última pergunta do usuário usando esses dados, "
+                    "de forma natural e curta. Não mencione ferramentas nem JSON."
+                )
+            )]))
+            config2 = types.GenerateContentConfig(
+                system_instruction=_load_brain(),
+                temperature=0.3,
+            )
+            resp2 = client.models.generate_content(model=AGENT_MODEL, contents=contents, config=config2)
             reply = _plain_text(resp2) or "Pronto."
         except Exception as e:
             reply = f"❌ Erro consultando: <code>{e}</code>"
