@@ -45,11 +45,13 @@ talk to it.
   business context, where things save, limitations). This is the "training": edit
   the file to change behavior. Live `Tamanhos` prices are injected into it each
   turn. Bundled to Vercel via `includeFiles` in the root `vercel.json`.
-- **Tools:** `registrar_pedido` (write, **confirm-gated**), `consultar_precos`,
-  `listar_pedidos`, `consultar_distancia` (driving distance/time for frete, via
-  Google Maps Routes API), `montar_rota` (optimized delivery route → ordered
-  stops + a Google Maps link, built in code so the URL isn't mangled). The model
-  decides which to call.
+- **Tools:** `registrar_pedido` (write, **confirm-gated**), `registrar_compra`
+  (insumo purchase by text → matches the `Produtos` catalog, confirm-gated, writes
+  to `Compras` with frete/desconto rateio; photo-NF still uses the button flow),
+  `consultar_precos`, `listar_pedidos`, `consultar_distancia` (driving
+  distance/time for frete, via Google Maps Routes API), `montar_rota` (optimized
+  delivery route → ordered stops + a Google Maps link, built in code so the URL
+  isn't mangled). The model decides which to call.
 - **Confirm before write:** a `registrar_pedido` call is NOT executed — the
   assistant replies with a one-line summary and only writes after the next
   message confirms ("sim"). Not buttons; a conversational yes.

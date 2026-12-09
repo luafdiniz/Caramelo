@@ -25,7 +25,7 @@ from datetime import date
 from google import genai
 from google.genai import types
 
-from . import pedido, state, sheets, gemini, maps, telegram_client as tg
+from . import pedido, state, sheets, gemini, maps, matcher, telegram_client as tg
 
 
 # Same model as every other flow (see gemini.FLASH_MODEL). The 2.5 family was
@@ -128,6 +128,31 @@ def _tools() -> list:
                     "endereco": types.Schema(type="STRING", description="endereço de destino, o mais completo possível (rua, número, bairro, cidade)"),
                 },
                 required=["endereco"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="registrar_compra",
+            description="Registra uma COMPRA de insumo (ingredientes, embalagens, etc.) na aba Compras, a partir do que a dona contar por texto. NÃO chame até ter os itens com quantidade e preço. O registro só é gravado após a dona confirmar. (Foto de nota fiscal NÃO usa esta ferramenta — nesse caso oriente a mandar a foto.)",
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "itens": types.Schema(
+                        type="ARRAY",
+                        description="itens comprados",
+                        items=types.Schema(type="OBJECT", properties={
+                            "descricao": types.Schema(type="STRING", description="nome do item como a dona falou, ex 'leite condensado'"),
+                            "qtde_embalagens": types.Schema(type="NUMBER", description="quantas embalagens/unidades de venda, ex 2 latas = 2"),
+                            "unidades_por_embalagem": types.Schema(type="NUMBER", description="itens por embalagem (ex pente de 30 ovos = 30; avulso = 1)"),
+                            "preco_total": types.Schema(type="NUMBER", description="total pago nessa linha (qtde × preço unit)"),
+                            "marca": types.Schema(type="STRING"),
+                        }),
+                    ),
+                    "fornecedor": types.Schema(type="STRING", description="onde comprou, ex 'Apoio Mineiro'"),
+                    "data": types.Schema(type="STRING", description="YYYY-MM-DD; se não disser, hoje"),
+                    "frete": types.Schema(type="NUMBER"),
+                    "desconto": types.Schema(type="NUMBER"),
+                },
+                required=["itens"],
             ),
         ),
         types.FunctionDeclaration(
@@ -320,6 +345,162 @@ def _commit_pedido(args: dict) -> str:
     )
 
 
+# ============================================================================
+# Compra (insumo) — match catalog, confirm, write (mirrors _finalize in the
+# orchestrator: rateio of frete/desconto, then one Compras row per item)
+# ============================================================================
+
+def _f(v, default=0.0) -> float:
+    """Best-effort float (accepts '6,50', '', None)."""
+    if v is None or v == "":
+        return float(default)
+    try:
+        return float(str(v).replace(",", "."))
+    except (ValueError, TypeError):
+        return float(default)
+
+
+def _brl(v) -> str:
+    return ("R$ %.2f" % _f(v)).replace(".", ",")
+
+
+def _qty(v) -> str:
+    q = _f(v)
+    return str(int(q)) if q == int(q) else ("%.2f" % q).replace(".", ",")
+
+
+def _compra_pending_and_confirm(args: dict):
+    """Match parsed purchase items to the Produtos catalog and build the confirm.
+
+    Returns (pending, message). `pending` is None when nothing matched (the
+    message explains why) — v1 does NOT create new products, it flags them."""
+    sid = _sid()
+    produtos = sheets.get_produtos(sid)
+    fornecedores = sheets.get_fornecedores(sid)
+
+    forn = matcher.match_fornecedor(args.get("fornecedor") or "", fornecedores)
+    forn_id = forn["id"] if forn else ""
+    forn_nome = forn["nome"] if forn else (args.get("fornecedor") or "—")
+
+    matched, unmatched = [], []
+    for it in args.get("itens") or []:
+        desc = (it.get("descricao") or "").strip()
+        m = matcher.match_produto(desc, produtos) if desc else None
+        if m:
+            matched.append({
+                "produto_id": m["id"],
+                "produto_nome": m.get("nome") or m["id"],
+                "marca": it.get("marca") or m.get("marca_padrao") or "",
+                "qtde_embalagens": _f(it.get("qtde_embalagens"), 0),
+                "unidades_por_embalagem": _f(it.get("unidades_por_embalagem"), 1) or 1,
+                "preco_total": _f(it.get("preco_total"), 0),
+                "confidence": m.get("match_confidence", "media"),
+            })
+        else:
+            unmatched.append(desc or "?")
+
+    frete = _f(args.get("frete"), 0)
+    desconto = _f(args.get("desconto"), 0)
+    data = (args.get("data") or "").strip() or date.today().isoformat()
+
+    if not matched:
+        msg = "Não consegui casar nenhum item com o catálogo (aba Produtos). "
+        if unmatched:
+            msg += "Não achei: " + ", ".join(_esc(u) for u in unmatched) + ". "
+        msg += "Confere o nome, ou cadastra o insumo na planilha e manda de novo."
+        return None, msg
+
+    linhas, total = [], 0.0
+    for i, m in enumerate(matched, 1):
+        total += m["preco_total"]
+        flag = " ⚠️" if m["confidence"] != "alta" else ""
+        linhas.append(f"{i}. <b>{_esc(m['produto_nome'])}</b>{flag} — {_qty(m['qtde_embalagens'])}× · {_brl(m['preco_total'])}")
+
+    msg = f"🧾 Compra — {_esc(forn_nome)} · {data}\n" + "\n".join(linhas)
+    extras = []
+    if frete:
+        extras.append(f"frete {_brl(frete)}")
+    if desconto:
+        extras.append(f"desconto {_brl(desconto)}")
+    if extras:
+        msg += "\n" + " · ".join(extras)
+    msg += f"\nTotal itens: {_brl(total)}"
+    if unmatched:
+        msg += "\n⚠️ Fora do catálogo (vou pular): " + ", ".join(_esc(u) for u in unmatched)
+    if not forn and (args.get("fornecedor") or "").strip():
+        msg += f"\n⚠️ Fornecedor “{_esc(forn_nome)}” não cadastrado — gravo sem ele."
+    msg += "\n\nResponde <b>sim</b> pra gravar (ou corrige)."
+
+    pending = {
+        "tool": "registrar_compra",
+        "matched": matched,
+        "forn_id": forn_id,
+        "data": data,
+        "frete": frete,
+        "desconto": desconto,
+    }
+    return pending, msg
+
+
+def _commit_compra(pending: dict) -> list:
+    """Write the confirmed purchase: one Compras row per matched item, with
+    frete/desconto rateio. Returns the list of new Compra_IDs."""
+    sid = _sid()
+    svc = sheets.get_service()
+    matched = pending.get("matched") or []
+    frete = _f(pending.get("frete"), 0)
+    desconto = _f(pending.get("desconto"), 0)
+    data = pending.get("data") or date.today().isoformat()
+
+    to_append = [{
+        "produto_id": m["produto_id"],
+        "marca": m["marca"],
+        "qtde_embalagens": m["qtde_embalagens"],
+        "unidades_por_embalagem": m["unidades_por_embalagem"],
+        "preco_total": m["preco_total"],
+    } for m in matched]
+
+    if frete or desconto:
+        efetivos = sheets.distribute_frete_desconto(to_append, frete=frete, desconto=desconto)
+    else:
+        efetivos = [m["preco_total"] for m in to_append]
+
+    ids = []
+    for m, pe in zip(to_append, efetivos):
+        cid = sheets.append_compra(
+            sid,
+            data=data,
+            produto_id=m["produto_id"],
+            fornecedor_id=pending.get("forn_id", ""),
+            marca=m["marca"],
+            qtde_embalagens=m["qtde_embalagens"],
+            unidades_por_embalagem=m["unidades_por_embalagem"],
+            preco_total=pe,
+            notas="Via assistente",
+            frete=frete,
+            desconto=desconto,
+            service=svc,
+        )
+        ids.append(cid)
+    return ids
+
+
+def _commit_pending(pending: dict) -> str:
+    """Execute a confirmed write (pedido or compra) and return the reply."""
+    try:
+        if pending.get("tool") == "registrar_compra":
+            ids = _commit_compra(pending)
+            n = len(ids)
+            item = "item" if n == 1 else "itens"
+            return (f"✅ Compra gravada ({n} {item}): {', '.join(ids)}. "
+                    "O custo nas fichas atualiza sozinho.")
+        pid = _commit_pedido(pending["args"])
+        return f"✅ Pedido <b>{pid}</b> gravado!"
+    except Exception as e:
+        return (f"❌ Deu erro pra gravar: <code>{_esc(e)}</code>. "
+                "Tenta de novo; se persistir, me avisa pra olhar o código e o Vercel.")
+
+
 _YES = {"sim", "s", "isso", "pode", "confirma", "confirmar", "fechado", "fecha", "ok", "pode gravar", "👍", "aham", "é isso"}
 
 
@@ -338,11 +519,7 @@ def handle(chat_id: int, text: str) -> None:
     if pending:
         low = text.strip().lower()
         if low in _YES or low.startswith("sim"):
-            try:
-                pid = _commit_pedido(pending["args"])
-                reply = f"✅ Pedido <b>{pid}</b> gravado!"
-            except Exception as e:
-                reply = f"❌ Deu erro pra gravar: <code>{tg._esc(e) if hasattr(tg,'_esc') else e}</code>"
+            reply = _commit_pending(pending)
             mem["pending"] = None
             mem["history"] = mem.get("history", []) + [{"role": "user", "text": text}, {"role": "model", "text": reply}]
             _save_mem(chat_id, mem, old_sid=sid, service=service)
@@ -379,6 +556,20 @@ def handle(chat_id: int, text: str) -> None:
     if fc and fc["name"] == "registrar_pedido":
         mem["pending"] = {"tool": "registrar_pedido", "args": fc["args"]}
         line = _confirm_line(fc["args"])
+        mem["history"] = mem.get("history", []) + [{"role": "user", "text": text}, {"role": "model", "text": line}]
+        _save_mem(chat_id, mem, old_sid=sid, service=service)
+        tg.send_message(chat_id, line)
+        return
+
+    # Compra (insumo) → match catalog, confirm, gate (write only after "sim").
+    if fc and fc["name"] == "registrar_compra":
+        try:
+            pend, line = _compra_pending_and_confirm(fc["args"])
+        except Exception as e:  # never fail silently
+            pend, line = None, (f"❌ Deu ruim preparando a compra: <code>{_esc(e)}</code>. "
+                                "Tenta de novo; se persistir, me avisa pra olhar o código e o Vercel.")
+        if pend is not None:
+            mem["pending"] = pend
         mem["history"] = mem.get("history", []) + [{"role": "user", "text": text}, {"role": "model", "text": line}]
         _save_mem(chat_id, mem, old_sid=sid, service=service)
         tg.send_message(chat_id, line)
