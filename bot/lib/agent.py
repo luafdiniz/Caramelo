@@ -1,4 +1,4 @@
-"""Conversational assistant for the Pudim Caramelo bot (Gemini 2.5 Pro).
+"""Conversational assistant for the Pudim Caramelo bot (Gemini Flash).
 
 A real assistant instead of a button/flow chatbot: it reads an editable "brain"
 (agent_brain.md) that tells it who it is, the business context, where things get
@@ -11,8 +11,8 @@ Deliberately tool-limited (v1): registrar_pedido (gated), consultar_precos,
 listar_pedidos. Compras (nota/`/compra`) and feira (`/feira`) stay on their own
 flows — the brain tells the assistant to point the user there.
 
-Serverless note: the Vercel webhook has a short timeout and Pro is slow, so the
-loop runs at most 2 model calls per message (converse, or one tool round-trip).
+Serverless note: the Vercel webhook has a short timeout, so the loop runs at
+most 2 model calls per message (converse, or one tool round-trip).
 """
 
 from __future__ import annotations
@@ -24,10 +24,12 @@ from datetime import date
 from google import genai
 from google.genai import types
 
-from . import pedido, state, sheets, telegram_client as tg
+from . import pedido, state, sheets, gemini, telegram_client as tg
 
 
-AGENT_MODEL = "gemini-2.5-pro"
+# Same model as every other flow (see gemini.FLASH_MODEL). The 2.5 family was
+# retired for new API users; swap models in one place there.
+AGENT_MODEL = gemini.FLASH_MODEL
 _BRAIN_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agent_brain.md")
 _MAX_HISTORY = 10  # user+model turns kept for context
 

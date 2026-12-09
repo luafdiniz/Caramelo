@@ -16,6 +16,13 @@ from google import genai
 from google.genai import types
 
 
+# Single source of truth for the Gemini model. The 2.5 family was retired for
+# new API users (gemini-2.5-* returns 404 NOT_FOUND); 3.8-flash is Google's
+# recommended replacement — cheap, fast (good for the Vercel timeout). Change
+# it here to swap models everywhere.
+FLASH_MODEL = "gemini-3.8-flash"
+
+
 SYSTEM_PROMPT = """Você é um assistente especializado em extrair dados de notas fiscais brasileiras (cupom fiscal, NF-e, bloco manuscrito).
 
 Analise a imagem da nota e retorne APENAS um JSON válido com este formato exato (sem markdown, sem ```):
@@ -114,7 +121,7 @@ def parse_receipt(file_bytes: bytes, api_key: Optional[str] = None, mime_type: O
     client = genai.Client(api_key=api_key)
 
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model=FLASH_MODEL,
         contents=[
             types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
             SYSTEM_PROMPT,
@@ -228,7 +235,7 @@ def parse_receipt_text(text: str, api_key: Optional[str] = None, today: Optional
     prompt = f"{TEXT_PROMPT}\n\nHoje é {today}.\n\nTexto do usuário:\n\"\"\"\n{text}\n\"\"\""
 
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model=FLASH_MODEL,
         contents=[prompt],
         config=types.GenerateContentConfig(
             temperature=0.1,
@@ -286,7 +293,7 @@ def transcribe_audio(audio_bytes: bytes, mime_type: str = "audio/ogg", api_key: 
     """
     client = _client(api_key)
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model=FLASH_MODEL,
         contents=[
             types.Part.from_bytes(data=audio_bytes, mime_type=mime_type or "audio/ogg"),
             "Transcreva este áudio em português do Brasil. Responda APENAS com o texto "
@@ -334,7 +341,7 @@ def parse_feira_opening(text: str, api_key: Optional[str] = None) -> dict:
     client = _client(api_key)
     prompt = f'{FEIRA_OPENING_PROMPT}\n\nMensagem:\n"""\n{text}\n"""'
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model=FLASH_MODEL,
         contents=[prompt],
         config=types.GenerateContentConfig(temperature=0.1, response_mime_type="application/json"),
     )
@@ -403,7 +410,7 @@ def parse_feira_message(text: str, produtos: list, api_key: Optional[str] = None
     prompt = FEIRA_MESSAGE_PROMPT.format(produtos_str=_produtos_str(produtos))
     prompt += f'\n\nMensagem:\n"""\n{text}\n"""'
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model=FLASH_MODEL,
         contents=[prompt],
         config=types.GenerateContentConfig(temperature=0.1, response_mime_type="application/json"),
     )
@@ -419,7 +426,7 @@ def parse_feira_image(image_bytes: bytes, produtos: list, mime_type: Optional[st
     prompt = FEIRA_MESSAGE_PROMPT.format(produtos_str=_produtos_str(produtos))
     prompt += "\n\nA mensagem é uma IMAGEM (anotação à mão, recado, ou comprovante de pix). Extraia os dados dela."
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model=FLASH_MODEL,
         contents=[
             types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
             prompt,
@@ -436,7 +443,7 @@ def parse_feira_image(image_bytes: bytes, produtos: list, mime_type: Optional[st
 # model).
 # ============================================================================
 
-PEDIDO_MODEL = "gemini-2.5-pro"
+PEDIDO_MODEL = FLASH_MODEL
 
 PEDIDO_PROMPT = """Você interpreta o recado de uma ENCOMENDA de pudim que a dona do negócio recebeu (texto, áudio transcrito, ou print de conversa) e extrai os dados do pedido.
 

@@ -6,7 +6,7 @@ Telegram bot with three jobs:
    the Google Sheets `Compras` tab.
 2. **Modo Feira (vendas)** — tracks pudding sales during a street fair, by text,
    audio, or image, and produces a closing balance.
-3. **Pedidos (encomendas)** — conversational order intake (Gemini 2.5 Pro):
+3. **Pedidos (encomendas)** — conversational order intake (Gemini Flash):
    understands a free-form order, asks for whatever's missing, confirms, then
    writes to the `Pedidos` tab. `/pedido` to add, `/pedidos` to list open ones.
 
@@ -38,7 +38,7 @@ Feira:    /feira (or "saindo pra feira, 30 a R$18") opens an event. While open,
 ### Assistente conversacional (pedidos + conversa) — `lib/agent.py`
 
 The default handler for free text/audio (when no feira/compra flow is active) is
-a **conversational assistant** on `gemini-2.5-pro`, not a button flow. You just
+a **conversational assistant** on `gemini-3.8-flash`, not a button flow. You just
 talk to it.
 
 - **Brain:** `bot/agent_brain.md` — an **editable** instructions file (identity,
@@ -54,7 +54,7 @@ talk to it.
   contextual across messages (incl. fornada context you tell it).
 - **Limits (it says so, doesn't fake):** compras de insumo → `/compra` or NF
   photo; feira → `/feira`. Those keep their own flows underneath as a safety net.
-- **Serverless:** ≤2 model calls per message (Vercel timeout; Pro is slow).
+- **Serverless:** ≤2 model calls per message (Vercel timeout).
 - **Privacy:** paid tier (billing on the Gemini key) is what stops Google
   training on the data — not the model; it covers every flow (same key).
 - Commands: `/pedidos` (list open), `/pedido <texto>` (shortcut into the chat),
