@@ -1,0 +1,95 @@
+"""Driving distance/time via the Google Maps Routes API.
+
+Computes the real driving distance and time from a fixed base address
+(CARAMELO_BASE_ENDERECO) to a destination address, so the assistant can help
+decide/estimate frete for an order.
+
+Uses the Routes API (routes.googleapis.com, computeRoutes) — the modern
+replacement for the legacy Distance Matrix API. Needs:
+  - GOOGLE_MAPS_API_KEY   (API key with the Routes API enabled)
+  - CARAMELO_BASE_ENDERECO (the base address to measure from)
+Both are env vars (the base address is personal data — kept out of the repo).
+"""
+
+import os
+import requests
+
+_ROUTES_URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
+_TIMEOUT = 8  # seconds — keep under the Vercel serverless budget
+
+
+class MapsError(RuntimeError):
+    """Raised when the distance lookup can't be completed."""
+
+
+def _base_endereco() -> str:
+    base = (os.environ.get("CARAMELO_BASE_ENDERECO") or "").strip()
+    if not base:
+        raise MapsError("endereço base não configurado (CARAMELO_BASE_ENDERECO)")
+    return base
+
+
+def distancia(endereco_destino: str) -> dict:
+    """Driving distance/time from the base address to `endereco_destino`.
+
+    Returns {"km": float, "minutos": int, "destino": str, "origem": str}.
+    Raises MapsError on missing config or no route found.
+    """
+    destino = (endereco_destino or "").strip()
+    if not destino:
+        raise MapsError("endereço de destino vazio")
+
+    key = (os.environ.get("GOOGLE_MAPS_API_KEY") or "").strip()
+    if not key:
+        raise MapsError("GOOGLE_MAPS_API_KEY não configurada")
+
+    origem = _base_endereco()
+
+    headers = {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": key,
+        # Only ask for the fields we use — required by the Routes API.
+        "X-Goog-FieldMask": "routes.distanceMeters,routes.duration",
+    }
+    body = {
+        "origin": {"address": origem},
+        "destination": {"address": destino},
+        "travelMode": "DRIVE",
+        "languageCode": "pt-BR",
+        "units": "METRIC",
+    }
+
+    try:
+        resp = requests.post(_ROUTES_URL, headers=headers, json=body, timeout=_TIMEOUT)
+    except requests.RequestException as e:
+        raise MapsError(f"falha de rede ao consultar o Maps: {e}")
+
+    if resp.status_code != 200:
+        # Surface the API's own message (quota, key, billing, bad address...).
+        msg = resp.text[:200]
+        raise MapsError(f"Maps retornou {resp.status_code}: {msg}")
+
+    data = resp.json()
+    rotas = data.get("routes") or []
+    if not rotas:
+        raise MapsError(f"não achei rota de carro até “{destino}”")
+
+    r = rotas[0]
+    metros = r.get("distanceMeters")
+    dur = r.get("duration", "")  # e.g. "1234s"
+    if metros is None:
+        raise MapsError("resposta do Maps sem distância")
+
+    segundos = 0
+    if isinstance(dur, str) and dur.endswith("s"):
+        try:
+            segundos = int(float(dur[:-1]))
+        except ValueError:
+            segundos = 0
+
+    return {
+        "km": round(metros / 1000, 1),
+        "minutos": round(segundos / 60),
+        "destino": destino,
+        "origem": origem,
+    }

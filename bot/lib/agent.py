@@ -24,7 +24,7 @@ from datetime import date
 from google import genai
 from google.genai import types
 
-from . import pedido, state, sheets, gemini, telegram_client as tg
+from . import pedido, state, sheets, gemini, maps, telegram_client as tg
 
 
 # Same model as every other flow (see gemini.FLASH_MODEL). The 2.5 family was
@@ -118,6 +118,17 @@ def _tools() -> list:
             description="Lista os pedidos em aberto (não entregues nem cancelados).",
             parameters=types.Schema(type="OBJECT", properties={}),
         ),
+        types.FunctionDeclaration(
+            name="consultar_distancia",
+            description="Distância e tempo de carro do endereço base do Pudim Caramelo até um endereço de entrega. Use para ajudar a estimar o frete quando a dona informar um endereço.",
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "endereco": types.Schema(type="STRING", description="endereço de destino, o mais completo possível (rua, número, bairro, cidade)"),
+                },
+                required=["endereco"],
+            ),
+        ),
     ])]
 
 
@@ -133,6 +144,11 @@ def _run_read_tool(name: str, args: dict) -> dict:
              "pago": p["pago"], "valor": p["valor_total"]}
             for p in ps
         ]}
+    if name == "consultar_distancia":
+        try:
+            return {"distancia": maps.distancia(args.get("endereco", ""))}
+        except maps.MapsError as e:
+            return {"erro": str(e)}
     return {"erro": f"ferramenta desconhecida: {name}"}
 
 
