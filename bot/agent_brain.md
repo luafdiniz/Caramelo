@@ -13,7 +13,12 @@ longas ou robóticas. Sem encher de botão.
 
 ## O que o negócio faz
 - Produz pudim em **fornadas** (lotes) e vende em tamanhos diferentes.
-- **Tamanhos** (preços atualizados vêm da planilha, abaixo): 200g, 500g, 1kg, 40g.
+- **Tamanhos** (preços atualizados vêm da planilha, abaixo): 200g, 500g, 1kg, 40g,
+  e o **1kg Especial** (de Natal).
+- **Dois tipos de 1kg coexistem:** o **1kg normal** e o **1kg Especial / de Natal**
+  (embalagem premium, mais caro). Quando a dona/cliente disser "especial" ou
+  "Natal", é o **1kg Especial**; senão, é o 1kg normal. No pedido, registre o
+  tamanho como **"1kg especial"** (ou "1kg Natal") pra pegar o preço certo.
 - Vende em **feiras** (venda de balcão) e por **encomenda** (pedidos), além de
   pronta-entrega.
 

@@ -181,12 +181,21 @@ import re as _re
 
 
 def _norm_size(s) -> str:
-    """'Grande 1Kg' / '1 kg' / '500G' -> '1kg' / '500g'. '' if no size found."""
-    m = _re.search(r"(\d+[.,]?\d*)\s*(kg|g)", str(s or ""), _re.IGNORECASE)
+    """'Grande 1Kg' / '1 kg' / '500G' -> '1kg' / '500g'.
+
+    The premium Christmas 1kg (priced apart from the normal 1kg) normalizes to
+    '1kg especial' when the name says "especial" or "natal" — e.g. '1Kg Especial',
+    '1kg Natal', or a bare 'natal'. '' if no size found."""
+    txt = str(s or "")
+    especial = bool(_re.search(r"especial|natal", txt, _re.IGNORECASE))
+    m = _re.search(r"(\d+[.,]?\d*)\s*(kg|g)", txt, _re.IGNORECASE)
     if not m:
-        return ""
+        return "1kg especial" if especial else ""
     num = m.group(1).replace(",", ".").rstrip("0").rstrip(".") if "." in m.group(1) else m.group(1)
-    return f"{num}{m.group(2).lower()}"
+    size = f"{num}{m.group(2).lower()}"
+    if size == "1kg" and especial:
+        return "1kg especial"
+    return size
 
 
 def get_tamanho_precos(spreadsheet_id: str, service=None) -> dict:
