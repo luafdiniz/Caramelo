@@ -54,7 +54,7 @@ check("marca_padrao filled from catalog", pend and pend["matched"][0]["marca"] =
 check("fornecedor matched to FORN-007", pend and pend["forn_id"] == "FORN-007")
 check("confirm shows product name", "LEITE CONDENSADO 395G" in msg)
 check("confirm shows price in BRL", "R$ 13,00" in msg)
-check("unmatched item flagged", "Fora do catálogo" in msg)
+check("unmatched item flagged", "vou pular" in msg)
 check("asks for sim", "sim" in msg.lower())
 
 print("test_commit_compra (writes one row per matched item, with rateio):")
@@ -109,6 +109,43 @@ pend5, _ = agent._compra_pending_and_confirm({
     "itens": [{"produto_id": "ZZZ-999", "descricao": "leite condensado", "qtde_embalagens": 1, "preco_total": 6}],
 })
 check("bogus id → fuzzy fallback (ALI-001)", pend5 and pend5["matched"][0]["produto_id"] == "ALI-001")
+
+
+print("test_cadastro_insumo_novo:")
+sheets.get_produtos = lambda sid, service=None: PRODUTOS
+created = []
+sheets.create_produto = lambda sid, nome, categoria, service=None: (
+    created.append((nome, categoria)) or "EMB-099"
+)
+args_n = {
+    "itens": [
+        {"descricao": "sacola kraft", "categoria": "EMB", "qtde_embalagens": 1, "preco_total": 2.0},
+        {"produto_id": "ALI-001", "descricao": "leite condensado", "qtde_embalagens": 1, "preco_total": 6.0},
+    ],
+    "fornecedor": "apoio",
+}
+pendN, msgN = agent._compra_pending_and_confirm(args_n)
+check("novo item detected", pendN and len(pendN["novos"]) == 1)
+check("matched also present", pendN and len(pendN["matched"]) == 1)
+check("confirm shows 🆕", "🆕" in msgN)
+check("confirm mentions cadastro", "cadastrad" in msgN.lower())
+callsN = []
+sheets.append_compra = lambda *a, **k: (callsN.append(k) or f"C-{len(callsN):03d}")
+idsN = agent._commit_compra(pendN)
+check("create_produto called once (EMB)", len(created) == 1 and created[0][1] == "EMB")
+check("two rows written (matched + novo)", len(callsN) == 2)
+check("novo row uses new id EMB-099", any(c["produto_id"] == "EMB-099" for c in callsN))
+
+print("test_unmatched_without_categoria_still_skipped:")
+sheets.get_produtos = lambda sid, service=None: PRODUTOS
+pendS, _ = agent._compra_pending_and_confirm({
+    "itens": [
+        {"produto_id": "ALI-001", "descricao": "leite condensado", "qtde_embalagens": 1, "preco_total": 6.0},
+        {"descricao": "treco misterioso", "qtde_embalagens": 1, "preco_total": 1.0},
+    ],
+})
+check("no-categoria item not created", pendS and not pendS.get("novos"))
+check("matched still there", pendS and len(pendS["matched"]) == 1)
 
 
 print("test_heal_duplicate_id:")

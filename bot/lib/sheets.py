@@ -190,18 +190,15 @@ def create_produto(
     service = service or get_service()
     new_id = _next_id_for_prefix(spreadsheet_id, "Produtos!A:A", categoria, service=service)
 
-    result = service.spreadsheets().values().get(
-        spreadsheetId=spreadsheet_id, range="Produtos!A:A"
-    ).execute()
-    next_row = len(result.get("values", [])) + 1
-
-    service.spreadsheets().values().update(
+    # Atomic append (concurrency-safe) + heal a colliding id, same as append_compra.
+    resp = service.spreadsheets().values().append(
         spreadsheetId=spreadsheet_id,
-        range=f"Produtos!A{next_row}",
+        range="Produtos!A:D",
         valueInputOption="USER_ENTERED",
+        insertDataOption="INSERT_ROWS",
         body={"values": [[new_id, nome, unidade, notas]]},
     ).execute()
-    return new_id
+    return heal_duplicate_id(service, spreadsheet_id, "Produtos", resp, new_id, categoria)
 
 
 def append_compra(

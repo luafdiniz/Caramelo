@@ -83,7 +83,10 @@ def _load_brain() -> str:
                 "é Leite Condensado (não integral), 'açucar'/'açúcar' é o mesmo, etc. "
                 "Ao registrar uma compra, preencha o campo **produto_id** de cada item "
                 "com o código EXATO do catálogo acima. Se o item claramente não existir "
-                "no catálogo, deixe produto_id vazio e avise que é um insumo novo."
+                "no catálogo, deixe produto_id vazio E preencha o campo **categoria** do "
+                "item (ALI=ingrediente, EMB=embalagem, FOR=forma, GRA=impresso/adesivo, "
+                "EQP=equipamento, OPR=operacional) — aí o sistema cadastra o insumo novo "
+                "ao gravar, sem precisar de nada manual."
             )
     except Exception:
         pass
@@ -162,6 +165,7 @@ def _tools() -> list:
                             "unidades_por_embalagem": types.Schema(type="NUMBER", description="itens por embalagem (ex pente de 30 ovos = 30; avulso = 1)"),
                             "preco_total": types.Schema(type="NUMBER", description="total pago nessa linha (qtde × preço unit)"),
                             "marca": types.Schema(type="STRING"),
+                            "categoria": types.Schema(type="STRING", description="SÓ quando o item NÃO existe no catálogo (produto_id vazio): a categoria do insumo novo — ALI (ingrediente), EMB (embalagem), FOR (forma), GRA (impresso/adesivo), EQP (equipamento), OPR (operacional)"),
                         }),
                     ),
                     "fornecedor": types.Schema(type="STRING", description="onde comprou, ex 'Apoio Mineiro'"),
@@ -386,6 +390,9 @@ def _qty(v) -> str:
     return str(int(q)) if q == int(q) else ("%.2f" % q).replace(".", ",")
 
 
+_VALID_CAT = {"ALI", "FOR", "EMB", "GRA", "EQP", "OPR"}
+
+
 def _compra_pending_and_confirm(args: dict):
     """Match parsed purchase items to the Produtos catalog and build the confirm.
 
@@ -400,7 +407,7 @@ def _compra_pending_and_confirm(args: dict):
     forn_nome = forn["nome"] if forn else (args.get("fornecedor") or "—")
 
     by_id = {p["id"]: p for p in produtos if p.get("id")}
-    matched, unmatched = [], []
+    matched, novos, unmatched = [], [], []
     for it in args.get("itens") or []:
         desc = (it.get("descricao") or "").strip()
         # 1) Trust the model's catalog pick (it resolves "leite conde" semantically),
@@ -421,6 +428,21 @@ def _compra_pending_and_confirm(args: dict):
                 "preco_total": _f(it.get("preco_total"), 0),
                 "confidence": m.get("match_confidence", "media"),
             })
+            continue
+        # Not in the catalog. If the model classified it (categoria), cadastra it
+        # on confirm; otherwise flag and skip (v1 behavior).
+        cat = (it.get("categoria") or "").strip().upper()
+        if cat == "OUTRO":
+            cat = "ALI"
+        if cat in _VALID_CAT and desc:
+            novos.append({
+                "nome": f"{desc} ({it['marca']})" if it.get("marca") else desc,
+                "categoria": cat,
+                "marca": it.get("marca") or "",
+                "qtde_embalagens": _f(it.get("qtde_embalagens"), 0),
+                "unidades_por_embalagem": _f(it.get("unidades_por_embalagem"), 1) or 1,
+                "preco_total": _f(it.get("preco_total"), 0),
+            })
         else:
             unmatched.append(desc or "?")
 
@@ -428,18 +450,23 @@ def _compra_pending_and_confirm(args: dict):
     desconto = _f(args.get("desconto"), 0)
     data = (args.get("data") or "").strip() or date.today().isoformat()
 
-    if not matched:
+    if not matched and not novos:
         msg = "Não consegui casar nenhum item com o catálogo (aba Produtos). "
         if unmatched:
             msg += "Não achei: " + ", ".join(_esc(u) for u in unmatched) + ". "
-        msg += "Confere o nome, ou cadastra o insumo na planilha e manda de novo."
+        msg += "Confere o nome, ou me diz que tipo de insumo é (ingrediente, embalagem…) que eu cadastro."
         return None, msg
 
-    linhas, total = [], 0.0
-    for i, m in enumerate(matched, 1):
+    linhas, total, n = [], 0.0, 0
+    for m in matched:
+        n += 1
         total += m["preco_total"]
         flag = " ⚠️" if m["confidence"] != "alta" else ""
-        linhas.append(f"{i}. <b>{_esc(m['produto_nome'])}</b>{flag} — {_qty(m['qtde_embalagens'])}× · {_brl(m['preco_total'])}")
+        linhas.append(f"{n}. <b>{_esc(m['produto_nome'])}</b>{flag} — {_qty(m['qtde_embalagens'])}× · {_brl(m['preco_total'])}")
+    for nv in novos:
+        n += 1
+        total += nv["preco_total"]
+        linhas.append(f"{n}. 🆕 <b>{_esc(nv['nome'])}</b> (novo · {nv['categoria']}) — {_qty(nv['qtde_embalagens'])}× · {_brl(nv['preco_total'])}")
 
     msg = f"🧾 Compra — {_esc(forn_nome)} · {data}\n" + "\n".join(linhas)
     extras = []
@@ -450,8 +477,10 @@ def _compra_pending_and_confirm(args: dict):
     if extras:
         msg += "\n" + " · ".join(extras)
     msg += f"\nTotal itens: {_brl(total)}"
+    if novos:
+        msg += f"\n🆕 {len(novos)} insumo(s) novo(s) serão cadastrados no catálogo."
     if unmatched:
-        msg += "\n⚠️ Fora do catálogo (vou pular): " + ", ".join(_esc(u) for u in unmatched)
+        msg += "\n⚠️ Não entendi (vou pular): " + ", ".join(_esc(u) for u in unmatched)
     if not forn and (args.get("fornecedor") or "").strip():
         msg += f"\n⚠️ Fornecedor “{_esc(forn_nome)}” não cadastrado — gravo sem ele."
     msg += "\n\nResponde <b>sim</b> pra gravar (ou corrige)."
@@ -459,6 +488,7 @@ def _compra_pending_and_confirm(args: dict):
     pending = {
         "tool": "registrar_compra",
         "matched": matched,
+        "novos": novos,
         "forn_id": forn_id,
         "data": data,
         "frete": frete,
@@ -473,6 +503,7 @@ def _commit_compra(pending: dict) -> list:
     sid = _sid()
     svc = sheets.get_service()
     matched = pending.get("matched") or []
+    novos = pending.get("novos") or []
     frete = _f(pending.get("frete"), 0)
     desconto = _f(pending.get("desconto"), 0)
     data = pending.get("data") or date.today().isoformat()
@@ -484,6 +515,17 @@ def _commit_compra(pending: dict) -> list:
         "unidades_por_embalagem": m["unidades_por_embalagem"],
         "preco_total": m["preco_total"],
     } for m in matched]
+
+    # Cadastra os insumos novos primeiro, pra a compra cair com o Produto_ID real.
+    for nv in novos:
+        new_pid = sheets.create_produto(sid, nome=nv["nome"], categoria=nv["categoria"], service=svc)
+        to_append.append({
+            "produto_id": new_pid,
+            "marca": nv["marca"],
+            "qtde_embalagens": nv["qtde_embalagens"],
+            "unidades_por_embalagem": nv["unidades_por_embalagem"],
+            "preco_total": nv["preco_total"],
+        })
 
     if frete or desconto:
         efetivos = sheets.distribute_frete_desconto(to_append, frete=frete, desconto=desconto)
