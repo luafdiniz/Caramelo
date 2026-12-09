@@ -292,7 +292,9 @@ def handle(chat_id: int, text: str) -> None:
         try:
             result = _run_read_tool(fc["name"], fc["args"])
             contents.append(resp.candidates[0].content)
-            contents.append(types.Content(role="tool", parts=[
+            # Gemini only accepts roles "user" and "model" — the function
+            # response goes back as a "user" turn (not "tool", which 400s).
+            contents.append(types.Content(role="user", parts=[
                 types.Part.from_function_response(name=fc["name"], response=result)
             ]))
             resp2 = client.models.generate_content(model=AGENT_MODEL, contents=contents, config=config)
