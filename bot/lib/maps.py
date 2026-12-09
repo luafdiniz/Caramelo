@@ -93,3 +93,74 @@ def distancia(endereco_destino: str) -> dict:
         "destino": destino,
         "origem": origem,
     }
+
+
+def _parse_seconds(dur) -> int:
+    if isinstance(dur, str) and dur.endswith("s"):
+        try:
+            return int(float(dur[:-1]))
+        except ValueError:
+            return 0
+    return 0
+
+
+def rota_otimizada(enderecos: list) -> dict:
+    """Best driving order through all `enderecos`, starting and ending at base.
+
+    Returns {"ordem": [indices into the given list], "km": float,
+    "minutos": int, "origem": str}. The route is a round trip (leaves from and
+    returns to the base address).
+    Raises MapsError on missing config or when no route is found.
+    """
+    enderecos = [e.strip() for e in enderecos if e and e.strip()]
+    if not enderecos:
+        raise MapsError("nenhum endereço de entrega pra montar rota")
+
+    key = (os.environ.get("GOOGLE_MAPS_API_KEY") or "").strip()
+    if not key:
+        raise MapsError("GOOGLE_MAPS_API_KEY não configurada")
+
+    origem = _base_endereco()
+
+    headers = {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": key,
+        "X-Goog-FieldMask": (
+            "routes.optimizedIntermediateWaypointIndex,"
+            "routes.distanceMeters,routes.duration"
+        ),
+    }
+    body = {
+        "origin": {"address": origem},
+        "destination": {"address": origem},  # round trip back home
+        "intermediates": [{"address": e} for e in enderecos],
+        "travelMode": "DRIVE",
+        "optimizeWaypointOrder": True,
+        "languageCode": "pt-BR",
+        "units": "METRIC",
+    }
+
+    try:
+        resp = requests.post(_ROUTES_URL, headers=headers, json=body, timeout=_TIMEOUT)
+    except requests.RequestException as e:
+        raise MapsError(f"falha de rede ao consultar o Maps: {e}")
+
+    if resp.status_code != 200:
+        raise MapsError(f"Maps retornou {resp.status_code}: {resp.text[:200]}")
+
+    rotas = resp.json().get("routes") or []
+    if not rotas:
+        raise MapsError("não achei uma rota de carro pra esses endereços")
+
+    r = rotas[0]
+    ordem = r.get("optimizedIntermediateWaypointIndex")
+    if not ordem:  # single stop or no optimization returned → keep input order
+        ordem = list(range(len(enderecos)))
+
+    metros = r.get("distanceMeters") or 0
+    return {
+        "ordem": ordem,
+        "km": round(metros / 1000, 1),
+        "minutos": round(_parse_seconds(r.get("duration", "")) / 60),
+        "origem": origem,
+    }

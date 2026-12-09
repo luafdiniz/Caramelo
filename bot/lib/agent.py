@@ -129,6 +129,16 @@ def _tools() -> list:
                 required=["endereco"],
             ),
         ),
+        types.FunctionDeclaration(
+            name="montar_rota",
+            description="Monta a rota de entrega otimizada (melhor ordem, saindo e voltando do endereço base) a partir dos pedidos de ENTREGA em aberto. Use quando a dona pedir pra montar/otimizar a rota das entregas, opcionalmente de um dia específico.",
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "data": types.Schema(type="STRING", description="YYYY-MM-DD; opcional, filtra só as entregas desse dia"),
+                },
+            ),
+        ),
     ])]
 
 
@@ -150,6 +160,63 @@ def _run_read_tool(name: str, args: dict) -> dict:
         except maps.MapsError as e:
             return {"erro": str(e)}
     return {"erro": f"ferramenta desconhecida: {name}"}
+
+
+# ============================================================================
+# Route optimization (montar_rota) — built in code, sent directly, so the long
+# Google Maps link isn't paraphrased/broken by the model.
+# ============================================================================
+
+def _esc(s: str) -> str:
+    """Escape the HTML-special chars for Telegram HTML parse mode."""
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def _maps_dir_link(origem: str, enderecos_ordenados: list) -> str:
+    """Google Maps directions URL: base → each stop in order → back to base."""
+    from urllib.parse import quote
+    url = (
+        "https://www.google.com/maps/dir/?api=1"
+        f"&origin={quote(origem)}&destination={quote(origem)}&travelmode=driving"
+    )
+    if enderecos_ordenados:
+        url += "&waypoints=" + quote("|".join(enderecos_ordenados))
+    return url
+
+
+def _montar_rota_msg(args: dict) -> str:
+    """Build the optimized-route message (ordered stops + totals + Maps link)."""
+    data = (args.get("data") or "").strip()
+    ps = pedido.get_pedidos(_sid(), apenas_abertos=True)
+    entregas = [
+        p for p in ps
+        if (p.get("tipo", "").lower() == "entrega") and (p.get("endereco", "").strip())
+    ]
+    if data:
+        entregas = [p for p in entregas if p.get("data_entrega") == data]
+
+    if not entregas:
+        quando = f" pro dia {data}" if data else " em aberto"
+        return f"Não achei entregas com endereço{quando} pra montar rota. 🤔"
+
+    enderecos = [p["endereco"] for p in entregas]
+    try:
+        r = maps.rota_otimizada(enderecos)
+    except maps.MapsError as e:
+        return f"❌ Não consegui montar a rota: <code>{_esc(e)}</code>"
+
+    ordenados = [entregas[i] for i in r["ordem"] if 0 <= i < len(entregas)]
+    linhas = [
+        f"{n}. <b>{_esc(p['cliente_nome'])}</b> — {_esc(p['endereco'])}"
+        for n, p in enumerate(ordenados, 1)
+    ]
+    link = _maps_dir_link(r["origem"], [p["endereco"] for p in ordenados])
+    titulo = "🗺️ <b>Rota otimizada</b>" + (f" — {_esc(data)}" if data else "")
+    return (
+        f"{titulo}\n" + "\n".join(linhas) +
+        f"\n\n~{r['km']} km, ~{r['minutos']} min de carro (ida e volta)."
+        f"\n<a href=\"{link.replace('&', '&amp;')}\">Abrir no Google Maps</a>"
+    )
 
 
 # ============================================================================
@@ -301,6 +368,15 @@ def handle(chat_id: int, text: str) -> None:
         mem["history"] = mem.get("history", []) + [{"role": "user", "text": text}, {"role": "model", "text": line}]
         _save_mem(chat_id, mem, old_sid=sid, service=service)
         tg.send_message(chat_id, line)
+        return
+
+    # Route tool → build the message (ordered stops + Maps link) in code and send
+    # it directly, so the long URL isn't paraphrased/broken by the model.
+    if fc and fc["name"] == "montar_rota":
+        reply = _montar_rota_msg(fc["args"])
+        mem["history"] = mem.get("history", []) + [{"role": "user", "text": text}, {"role": "model", "text": "[rota enviada]"}]
+        _save_mem(chat_id, mem, old_sid=sid, service=service)
+        tg.send_message(chat_id, reply)
         return
 
     # Read tool → execute + one more call for the final answer.

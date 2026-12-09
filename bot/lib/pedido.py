@@ -1,11 +1,11 @@
 """Pedidos (encomendas) — order intake for the Christmas batch and beyond.
 
 A customer order: who, what, how they pay, delivery or pickup, and when they
-want it. Stored in a dedicated `Pedidos` tab, one row per order. Customer name
-and address are free text (no cliente cadastro) so an order can be taken from a
-single WhatsApp message with zero setup — same philosophy as Modo Feira.
+want it. Stored in a dedicated `Pedidos Natal` tab, one row per order. Customer
+name and address are free text (no cliente cadastro) so an order can be taken
+from a single WhatsApp message with zero setup — same philosophy as Modo Feira.
 
-Tab `Pedidos`:
+Tab `Pedidos Natal`:
     A id | B data_pedido | C cliente_nome | D contato | E itens | F qtde_total
     G valor_total | H forma_pagamento | I pago | J tipo | K endereco
     L data_entrega | M faixa_horario | N status | O notas
@@ -23,7 +23,7 @@ from datetime import datetime
 from . import sheets
 
 
-PEDIDOS_SHEET = "Pedidos"
+PEDIDOS_SHEET = "Pedidos Natal"
 PEDIDOS_HEADER = [
     "id", "data_pedido", "cliente_nome", "contato", "itens", "qtde_total",
     "valor_total", "forma_pagamento", "pago", "tipo", "endereco",

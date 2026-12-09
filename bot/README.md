@@ -8,7 +8,7 @@ Telegram bot with three jobs:
    audio, or image, and produces a closing balance.
 3. **Pedidos (encomendas)** — conversational order intake (Gemini Flash):
    understands a free-form order, asks for whatever's missing, confirms, then
-   writes to the `Pedidos` tab. `/pedido` to add, `/pedidos` to list open ones.
+   writes to the `Pedidos Natal` tab. `/pedido` to add, `/pedidos` to list open ones.
 
 ## How it works
 
@@ -45,8 +45,11 @@ talk to it.
   business context, where things save, limitations). This is the "training": edit
   the file to change behavior. Live `Tamanhos` prices are injected into it each
   turn. Bundled to Vercel via `includeFiles` in the root `vercel.json`.
-- **Tools (v1):** `registrar_pedido` (write, **confirm-gated**), `consultar_precos`,
-  `listar_pedidos`. The model decides which to call.
+- **Tools:** `registrar_pedido` (write, **confirm-gated**), `consultar_precos`,
+  `listar_pedidos`, `consultar_distancia` (driving distance/time for frete, via
+  Google Maps Routes API), `montar_rota` (optimized delivery route → ordered
+  stops + a Google Maps link, built in code so the URL isn't mangled). The model
+  decides which to call.
 - **Confirm before write:** a `registrar_pedido` call is NOT executed — the
   assistant replies with a one-line summary and only writes after the next
   message confirms ("sim"). Not buttons; a conversational yes.
