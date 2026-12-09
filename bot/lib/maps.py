@@ -12,14 +12,24 @@ Both are env vars (the base address is personal data — kept out of the repo).
 """
 
 import os
+import sys
+import time
 import requests
 
 _ROUTES_URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
-_TIMEOUT = 8  # seconds — keep under the Vercel serverless budget
+# Per-attempt timeout, kept short so a retry still fits the ~10s Vercel budget.
+_TIMEOUT = 6
+_RETRIES = 1          # one extra attempt (so 2 total), only on fast failures
+_RETRY_SLEEP = 0.3    # seconds between attempts
 
 
 class MapsError(RuntimeError):
     """Raised when the distance lookup can't be completed."""
+
+
+def _log(msg: str) -> None:
+    """Log to stderr so it shows up in the Vercel function logs."""
+    print(f"[maps] {msg}", file=sys.stderr)
 
 
 def _base_endereco() -> str:
@@ -27,6 +37,55 @@ def _base_endereco() -> str:
     if not base:
         raise MapsError("endereço base não configurado (CARAMELO_BASE_ENDERECO)")
     return base
+
+
+def _api_key() -> str:
+    key = (os.environ.get("GOOGLE_MAPS_API_KEY") or "").strip()
+    if not key:
+        raise MapsError("GOOGLE_MAPS_API_KEY não configurada")
+    return key
+
+
+def _post_routes(body: dict, field_mask: str, key: str) -> dict:
+    """POST to the Routes API with a safe retry.
+
+    Retries only on *fast* failures (connection errors, 5xx) — never on a
+    timeout, since a second long wait would blow the serverless budget. Logs
+    each attempt/outcome to the Vercel logs. Returns the parsed JSON (HTTP 200).
+    """
+    headers = {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": key,
+        "X-Goog-FieldMask": field_mask,
+    }
+    for attempt in range(_RETRIES + 1):
+        tag = f"attempt {attempt + 1}/{_RETRIES + 1}"
+        try:
+            resp = requests.post(_ROUTES_URL, headers=headers, json=body, timeout=_TIMEOUT)
+        except requests.Timeout:
+            _log(f"timeout after {_TIMEOUT}s ({tag}) — not retrying")
+            raise MapsError("o Maps demorou demais pra responder, tenta de novo")
+        except requests.ConnectionError as e:
+            _log(f"connection error ({tag}): {e}")
+            if attempt < _RETRIES:
+                time.sleep(_RETRY_SLEEP)
+                continue
+            raise MapsError(f"falha de rede ao consultar o Maps: {e}")
+        except requests.RequestException as e:
+            _log(f"request error ({tag}): {e}")
+            raise MapsError(f"falha ao consultar o Maps: {e}")
+
+        if resp.status_code >= 500 and attempt < _RETRIES:
+            _log(f"HTTP {resp.status_code} ({tag}) — retrying")
+            time.sleep(_RETRY_SLEEP)
+            continue
+        if resp.status_code != 200:
+            _log(f"HTTP {resp.status_code}: {resp.text[:200]}")
+            raise MapsError(f"Maps retornou {resp.status_code}: {resp.text[:200]}")
+        return resp.json()
+
+    # Exhausted retries on 5xx
+    raise MapsError("o Maps está instável agora, tenta de novo em instantes")
 
 
 def distancia(endereco_destino: str) -> dict:
@@ -39,18 +98,9 @@ def distancia(endereco_destino: str) -> dict:
     if not destino:
         raise MapsError("endereço de destino vazio")
 
-    key = (os.environ.get("GOOGLE_MAPS_API_KEY") or "").strip()
-    if not key:
-        raise MapsError("GOOGLE_MAPS_API_KEY não configurada")
-
+    key = _api_key()
     origem = _base_endereco()
 
-    headers = {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": key,
-        # Only ask for the fields we use — required by the Routes API.
-        "X-Goog-FieldMask": "routes.distanceMeters,routes.duration",
-    }
     body = {
         "origin": {"address": origem},
         "destination": {"address": destino},
@@ -58,18 +108,7 @@ def distancia(endereco_destino: str) -> dict:
         "languageCode": "pt-BR",
         "units": "METRIC",
     }
-
-    try:
-        resp = requests.post(_ROUTES_URL, headers=headers, json=body, timeout=_TIMEOUT)
-    except requests.RequestException as e:
-        raise MapsError(f"falha de rede ao consultar o Maps: {e}")
-
-    if resp.status_code != 200:
-        # Surface the API's own message (quota, key, billing, bad address...).
-        msg = resp.text[:200]
-        raise MapsError(f"Maps retornou {resp.status_code}: {msg}")
-
-    data = resp.json()
+    data = _post_routes(body, "routes.distanceMeters,routes.duration", key)
     rotas = data.get("routes") or []
     if not rotas:
         raise MapsError(f"não achei rota de carro até “{destino}”")
@@ -116,20 +155,9 @@ def rota_otimizada(enderecos: list) -> dict:
     if not enderecos:
         raise MapsError("nenhum endereço de entrega pra montar rota")
 
-    key = (os.environ.get("GOOGLE_MAPS_API_KEY") or "").strip()
-    if not key:
-        raise MapsError("GOOGLE_MAPS_API_KEY não configurada")
-
+    key = _api_key()
     origem = _base_endereco()
 
-    headers = {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": key,
-        "X-Goog-FieldMask": (
-            "routes.optimizedIntermediateWaypointIndex,"
-            "routes.distanceMeters,routes.duration"
-        ),
-    }
     body = {
         "origin": {"address": origem},
         "destination": {"address": origem},  # round trip back home
@@ -139,16 +167,12 @@ def rota_otimizada(enderecos: list) -> dict:
         "languageCode": "pt-BR",
         "units": "METRIC",
     }
-
-    try:
-        resp = requests.post(_ROUTES_URL, headers=headers, json=body, timeout=_TIMEOUT)
-    except requests.RequestException as e:
-        raise MapsError(f"falha de rede ao consultar o Maps: {e}")
-
-    if resp.status_code != 200:
-        raise MapsError(f"Maps retornou {resp.status_code}: {resp.text[:200]}")
-
-    rotas = resp.json().get("routes") or []
+    field_mask = (
+        "routes.optimizedIntermediateWaypointIndex,"
+        "routes.distanceMeters,routes.duration"
+    )
+    data = _post_routes(body, field_mask, key)
+    rotas = data.get("routes") or []
     if not rotas:
         raise MapsError("não achei uma rota de carro pra esses endereços")
 
