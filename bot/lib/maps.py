@@ -64,16 +64,25 @@ def _post_routes(body: dict, field_mask: str, key: str) -> dict:
             resp = requests.post(_ROUTES_URL, headers=headers, json=body, timeout=_TIMEOUT)
         except requests.Timeout:
             _log(f"timeout after {_TIMEOUT}s ({tag}) — not retrying")
-            raise MapsError("o Maps demorou demais pra responder, tenta de novo")
+            raise MapsError(
+                "o Maps demorou demais pra responder. Tenta de novo em instantes; "
+                "se continuar, me avisa pra eu olhar o código e o Vercel."
+            )
         except requests.ConnectionError as e:
             _log(f"connection error ({tag}): {e}")
             if attempt < _RETRIES:
                 time.sleep(_RETRY_SLEEP)
                 continue
-            raise MapsError(f"falha de rede ao consultar o Maps: {e}")
+            raise MapsError(
+                "falha de rede ao falar com o Maps. Tenta de novo; se persistir, "
+                "me avisa pra eu checar o código e o Vercel."
+            )
         except requests.RequestException as e:
             _log(f"request error ({tag}): {e}")
-            raise MapsError(f"falha ao consultar o Maps: {e}")
+            raise MapsError(
+                "deu um erro inesperado ao consultar o Maps. Tenta de novo; se "
+                "persistir, me avisa pra olhar o código e o Vercel."
+            )
 
         if resp.status_code >= 500 and attempt < _RETRIES:
             _log(f"HTTP {resp.status_code} ({tag}) — retrying")
@@ -81,11 +90,18 @@ def _post_routes(body: dict, field_mask: str, key: str) -> dict:
             continue
         if resp.status_code != 200:
             _log(f"HTTP {resp.status_code}: {resp.text[:200]}")
-            raise MapsError(f"Maps retornou {resp.status_code}: {resp.text[:200]}")
+            raise MapsError(
+                f"o Maps recusou a consulta (HTTP {resp.status_code}). Costuma ser "
+                "chave, billing ou endereço. Me avisa pra eu olhar o código e o "
+                f"Vercel. Detalhe: {resp.text[:150]}"
+            )
         return resp.json()
 
     # Exhausted retries on 5xx
-    raise MapsError("o Maps está instável agora, tenta de novo em instantes")
+    raise MapsError(
+        "o Maps está instável agora. Tenta de novo em instantes; se persistir, "
+        "me avisa pra eu checar."
+    )
 
 
 def distancia(endereco_destino: str) -> dict:

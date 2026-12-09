@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import json
+import re as _re
 from datetime import date
 
 from google import genai
@@ -170,6 +171,15 @@ def _run_read_tool(name: str, args: dict) -> dict:
 def _esc(s: str) -> str:
     """Escape the HTML-special chars for Telegram HTML parse mode."""
     return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def _md_to_html(s: str) -> str:
+    """Prepare model text for Telegram HTML mode: escape HTML-special chars, then
+    turn markdown **bold** into <b>. The model writes markdown, which HTML mode
+    would otherwise show with literal asterisks."""
+    out = _esc(s)
+    out = _re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", out, flags=_re.S)
+    return out
 
 
 def _maps_dir_link(origem: str, enderecos_ordenados: list) -> str:
@@ -356,7 +366,11 @@ def handle(chat_id: int, text: str) -> None:
     try:
         resp = client.models.generate_content(model=AGENT_MODEL, contents=contents, config=config)
     except Exception as e:
-        tg.send_message(chat_id, f"❌ Tive um problema pra pensar aqui: <code>{e}</code>")
+        tg.send_message(
+            chat_id,
+            f"❌ Tive um problema pra pensar aqui: <code>{_esc(e)}</code>. "
+            "Tenta de novo; se continuar, me avisa pra olhar o código e o Vercel.",
+        )
         return
 
     fc, pre_text = _extract_call(resp)
@@ -373,7 +387,11 @@ def handle(chat_id: int, text: str) -> None:
     # Route tool → build the message (ordered stops + Maps link) in code and send
     # it directly, so the long URL isn't paraphrased/broken by the model.
     if fc and fc["name"] == "montar_rota":
-        reply = _montar_rota_msg(fc["args"])
+        try:
+            reply = _montar_rota_msg(fc["args"])
+        except Exception as e:  # never fail silently
+            reply = (f"❌ Deu ruim montando a rota: <code>{_esc(e)}</code>. "
+                     "Tenta de novo; se persistir, me avisa pra olhar o código e o Vercel.")
         mem["history"] = mem.get("history", []) + [{"role": "user", "text": text}, {"role": "model", "text": "[rota enviada]"}]
         _save_mem(chat_id, mem, old_sid=sid, service=service)
         tg.send_message(chat_id, reply)
@@ -388,6 +406,22 @@ def handle(chat_id: int, text: str) -> None:
     if fc:
         try:
             result = _run_read_tool(fc["name"], fc["args"])
+        except Exception as e:  # never fail silently
+            reply = (f"❌ Deu ruim ao consultar ({fc['name']}): <code>{_esc(e)}</code>. "
+                     "Tenta de novo; se persistir, me avisa pra olhar o código e o Vercel.")
+            mem["history"] = mem.get("history", []) + [{"role": "user", "text": text}, {"role": "model", "text": reply}]
+            _save_mem(chat_id, mem, old_sid=sid, service=service)
+            tg.send_message(chat_id, reply)
+            return
+        # A tool error is surfaced directly (with its suggestion) instead of being
+        # paraphrased by the model, which could soften or hide it.
+        if isinstance(result, dict) and result.get("erro"):
+            reply = f"❌ {_esc(result['erro'])}"
+            mem["history"] = mem.get("history", []) + [{"role": "user", "text": text}, {"role": "model", "text": reply}]
+            _save_mem(chat_id, mem, old_sid=sid, service=service)
+            tg.send_message(chat_id, reply)
+            return
+        try:
             contents.append(types.Content(role="user", parts=[types.Part.from_text(
                 text=(
                     f"[dados da ferramenta {fc['name']}]:\n"
@@ -401,16 +435,18 @@ def handle(chat_id: int, text: str) -> None:
                 temperature=0.3,
             )
             resp2 = client.models.generate_content(model=AGENT_MODEL, contents=contents, config=config2)
-            reply = _plain_text(resp2) or "Pronto."
+            txt = _plain_text(resp2)
+            reply = _md_to_html(txt) if txt else "Pronto."
         except Exception as e:
-            reply = f"❌ Erro consultando: <code>{e}</code>"
+            reply = (f"❌ Erro ao responder: <code>{_esc(e)}</code>. "
+                     "Tenta de novo; se persistir, me avisa pra olhar o código e o Vercel.")
         mem["history"] = mem.get("history", []) + [{"role": "user", "text": text}, {"role": "model", "text": reply}]
         _save_mem(chat_id, mem, old_sid=sid, service=service)
         tg.send_message(chat_id, reply)
         return
 
     # Plain conversational reply
-    reply = pre_text or "Não entendi direito — pode repetir?"
+    reply = _md_to_html(pre_text) if pre_text else "Não entendi direito — pode repetir?"
     mem["history"] = mem.get("history", []) + [{"role": "user", "text": text}, {"role": "model", "text": reply}]
     _save_mem(chat_id, mem, old_sid=sid, service=service)
     tg.send_message(chat_id, reply)
