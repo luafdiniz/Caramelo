@@ -101,6 +101,44 @@ def _next_id_for_prefix(spreadsheet_id: str, sheet_range: str, prefix: str, serv
     return f"{prefix}-{max_n + 1:03d}"
 
 
+def get_custo_insumo(spreadsheet_id: str, produto_id: str, service=None) -> Optional[dict]:
+    """Cost stats for one insumo, computed from the Compras history (the source of
+    truth — what was actually paid). Returns None if the produto has no purchases.
+
+    {id, nome, n_compras, ultimo, ultima_loja, menor, maior, media,
+     melhor_loja, melhor_preco} — prices are per-unit (Compras col J).
+    """
+    service = service or get_service()
+    compras = get_compras_by_produto(spreadsheet_id, produto_id, service=service)
+    precos = [c["preco_unitario"] for c in compras if c["preco_unitario"] > 0]
+    if not precos:
+        return None
+
+    fornecedores = {f["id"]: f["nome"] for f in get_fornecedores(spreadsheet_id, service=service)}
+    nome = next((p["nome"] for p in get_produtos(spreadsheet_id, service=service)
+                 if p.get("id") == produto_id), produto_id)
+
+    com_preco = [c for c in compras if c["preco_unitario"] > 0]
+    ultimo = com_preco[-1]          # oldest→newest, so last = most recent
+    cheapest = min(com_preco, key=lambda c: c["preco_unitario"])
+
+    def loja(fid):
+        return fornecedores.get(fid) or fid or "—"
+
+    return {
+        "id": produto_id,
+        "nome": nome,
+        "n_compras": len(precos),
+        "ultimo": round(ultimo["preco_unitario"], 2),
+        "ultima_loja": loja(ultimo["fornecedor_id"]),
+        "menor": round(min(precos), 2),
+        "maior": round(max(precos), 2),
+        "media": round(sum(precos) / len(precos), 2),
+        "melhor_loja": loja(cheapest["fornecedor_id"]),
+        "melhor_preco": round(cheapest["preco_unitario"], 2),
+    }
+
+
 def heal_duplicate_id(service, spreadsheet_id, sheet_title, append_response,
                       written_id, prefix) -> str:
     """Best-effort safety net for exact-simultaneous writes.

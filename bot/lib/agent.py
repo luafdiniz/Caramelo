@@ -139,6 +139,17 @@ def _tools() -> list:
             parameters=types.Schema(type="OBJECT", properties={}),
         ),
         types.FunctionDeclaration(
+            name="consultar_custo_insumo",
+            description="Consulta o CUSTO de um insumo (ingrediente, embalagem, forma, etc.) a partir das compras registradas: último preço pago, menor, maior, média e a loja mais barata. Isso é CUSTO de insumo, NÃO o preço de venda do pudim (pra pudim use consultar_precos). Use quando perguntarem quanto custa / quanto pagamos / qual a melhor loja de um insumo.",
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "produto_id": types.Schema(type="STRING", description="código EXATO do catálogo, ex 'FOR-002', 'ALI-001'"),
+                    "descricao": types.Schema(type="STRING", description="nome do insumo, caso não tenha o código"),
+                },
+            ),
+        ),
+        types.FunctionDeclaration(
             name="consultar_distancia",
             description="Distância e tempo de carro do endereço base do Pudim Caramelo até um endereço de entrega. Use para ajudar a estimar o frete quando a dona informar um endereço.",
             parameters=types.Schema(
@@ -201,6 +212,18 @@ def _run_read_tool(name: str, args: dict) -> dict:
              "pago": p["pago"], "valor": p["valor_total"]}
             for p in ps
         ]}
+    if name == "consultar_custo_insumo":
+        sid = _sid()
+        pid = (args.get("produto_id") or "").strip().upper()
+        if not pid and (args.get("descricao") or "").strip():
+            m = matcher.match_produto(args["descricao"], sheets.get_produtos(sid))
+            pid = m["id"] if m else ""
+        if not pid:
+            return {"erro": "não identifiquei qual insumo — me diz o nome ou o código."}
+        custo = sheets.get_custo_insumo(sid, pid)
+        if not custo:
+            return {"erro": f"ainda não tenho compra registrada de {pid} — registra uma compra que eu passo a calcular o custo."}
+        return {"custo": custo}
     if name == "consultar_distancia":
         try:
             return {"distancia": maps.distancia(args.get("endereco", ""))}
