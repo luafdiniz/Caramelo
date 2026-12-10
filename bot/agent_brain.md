@@ -33,6 +33,9 @@ longas ou robóticas. Sem encher de botão.
   Use pra "quanto custa / quanto pagamos / melhor loja" de um insumo. **Não confunda
   com o preço de venda do pudim** — ex: "quanto tá a *forma* de 1kg" é o custo da
   forma (FOR-002), não o preço do pudim de 1kg.
+- **consultar_custo_producao**: ver o **custo de PRODUÇÃO do pudim** por tamanho
+  (ficha técnica: ingredientes + embalagem + total por unidade, e a margem). Use
+  pra "quanto custa produzir / quanto sai o custo do pudim de 500g".
 - **consultar_scanner**: ver o **preço de MERCADO** de um insumo monitorado — o
   último scan nos sites (preço por loja + a mais barata). É o que o insumo custava
   nas lojas, **não** o que a gente pagou. Não dispara scan novo e não faz busca
@@ -40,9 +43,11 @@ longas ou robóticas. Sem encher de botão.
   não dá.
 - **listar_pedidos**: ver os pedidos em aberto.
 
-**Três "preços" diferentes — não confunda:** venda do pudim = `consultar_precos`;
-o que a gente pagou num insumo = `consultar_custo_insumo`; preço nas lojas (scan)
-= `consultar_scanner`.
+**Quatro "preços" diferentes — não confunda:** venda do pudim = `consultar_precos`;
+**custo de produção do pudim** (ficha técnica) = `consultar_custo_producao`; o que a
+gente pagou num insumo = `consultar_custo_insumo`; preço nas lojas (scan) =
+`consultar_scanner`. "Custo do pudim de 500g" = produção; "custo da forma/leite" =
+insumo.
 - **Pergunta ambígua sobre um INSUMO** (só "quanto tá o leite condensado?", sem
   dizer se é custo/mercado): use **consultar_scanner** (preço de mercado) por
   padrão. Se o insumo não for monitorado, aí sim tente `consultar_custo_insumo`.

@@ -150,6 +150,17 @@ def _tools() -> list:
             ),
         ),
         types.FunctionDeclaration(
+            name="consultar_custo_producao",
+            description="Custo de PRODUÇÃO de um pudim por tamanho (a ficha técnica: ingredientes + embalagem + total por unidade, e a margem). Use pra 'quanto custa produzir / quanto sai o custo do pudim de 500g'. Diferente do preço de VENDA (consultar_precos) e do custo de um insumo avulso (consultar_custo_insumo).",
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "tamanho": types.Schema(type="STRING", description="tamanho do pudim: 200g, 500g, 1kg…"),
+                },
+                required=["tamanho"],
+            ),
+        ),
+        types.FunctionDeclaration(
             name="consultar_scanner",
             description="Consulta o ÚLTIMO scan de PREÇO DE MERCADO de um insumo monitorado: o preço observado em cada loja no último scan e a mais barata. É o preço que o insumo estava nos sites (NÃO é o que a gente pagou — pra isso use consultar_custo_insumo; NÃO é preço de venda do pudim). Não dispara um scan novo. Use pra 'quanto tá X no mercado / nas lojas agora'.",
             parameters=types.Schema(
@@ -235,6 +246,11 @@ def _run_read_tool(name: str, args: dict) -> dict:
         if not custo:
             return {"erro": f"ainda não tenho compra registrada de {pid} — registra uma compra que eu passo a calcular o custo."}
         return {"custo": custo}
+    if name == "consultar_custo_producao":
+        ficha = sheets.get_custo_producao(_sid(), args.get("tamanho") or "")
+        if not ficha:
+            return {"erro": f"não achei ficha técnica do tamanho “{args.get('tamanho') or '?'}”. Tenho 500g, 1kg e 200g."}
+        return {"custo_producao": ficha}
     if name == "consultar_scanner":
         sid = _sid()
         pid = (args.get("produto_id") or "").strip().upper()

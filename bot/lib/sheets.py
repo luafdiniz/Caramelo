@@ -140,6 +140,57 @@ def get_custo_insumo(spreadsheet_id: str, produto_id: str, service=None) -> Opti
     }
 
 
+def _size_token(s) -> str:
+    """'Médio 500g' / '500gr' -> '500g'; 'Grande 1Kg' -> '1kg'; keeps a trailing
+    'especial'/'natal' 1kg distinct. '' if no size found. (Mirrors pedido._norm_size
+    without the cross-import.)"""
+    m = re.search(r"(\d+[.,]?\d*)\s*(kg|g)", str(s or ""), re.IGNORECASE)
+    if not m:
+        return ""
+    num = m.group(1).replace(",", ".").rstrip("0").rstrip(".") if "." in m.group(1) else m.group(1)
+    tok = f"{num}{m.group(2).lower()}"
+    if tok == "1kg" and re.search(r"especial|natal", str(s), re.IGNORECASE):
+        return "1kg especial"
+    return tok
+
+
+def get_custo_producao(spreadsheet_id: str, size_token: str, service=None) -> Optional[dict]:
+    """Production cost of one pudim size, from the Ficha_Tecnica tab's RESUMO block
+    (ingredientes + embalagem + total, plus selling price / margin). Returns
+    {nome, custo_total, custo_alimento, custo_embalagem, preco_venda, margem} or
+    None if there's no ficha for that size."""
+    service = service or get_service()
+    rows = service.spreadsheets().values().get(
+        spreadsheetId=spreadsheet_id, range="Ficha_Tecnica!A:B"
+    ).execute().get("values", [])
+    fichas, cur = {}, None
+    for r in rows:
+        a = (r[0] if len(r) > 0 else "").strip()
+        b = (r[1] if len(r) > 1 else "").strip()
+        if a.upper().startswith("FICHA TÉCNICA"):
+            nome = a.split("—", 1)[1].strip() if "—" in a else a
+            cur = _size_token(nome)
+            fichas[cur] = {"nome": nome}
+            continue
+        if cur is None:
+            continue
+        f = fichas[cur]
+        if a == "CUSTO TOTAL/UNID":
+            f["custo_total"] = b
+        elif a == "Custo Alimento/Unid":
+            f["custo_alimento"] = b
+        elif a == "Custo Embalagem/Unid":
+            f["custo_embalagem"] = b
+        elif a == "Preço de Venda":
+            f["preco_venda"] = b
+        elif a == "Margem":
+            f["margem"] = b
+    ficha = fichas.get(_size_token(size_token))
+    if not ficha or not ficha.get("custo_total"):
+        return None
+    return ficha
+
+
 def get_scanners_for_insumo(spreadsheet_id: str, insumo_id: str, service=None) -> list[dict]:
     """Scanner_Alertas rows for one insumo (an insumo can have several scanners,
     e.g. different sizes). Returns [{scanner_id, termo_busca, ativo}]."""
