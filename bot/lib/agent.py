@@ -102,7 +102,7 @@ def _tools() -> list:
     return [types.Tool(function_declarations=[
         types.FunctionDeclaration(
             name="registrar_pedido",
-            description="Registra uma encomenda na planilha (aba Pedidos). NÃO chame até ter cliente, itens, entrega/retirada, dia e faixa de horário (e endereço se entrega). O registro só é gravado após a dona confirmar.",
+            description="Registra uma encomenda na planilha (aba Pedidos). Só precisa de cliente e itens pra gravar — o resto (entrega/retirada, dia, faixa de horário, endereço) é desejável mas NÃO obrigatório: se a dona não informar, registre assim mesmo com o que tem, não trave. O registro só é gravado após a dona confirmar.",
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -125,7 +125,7 @@ def _tools() -> list:
                     "pago": types.Schema(type="BOOLEAN"),
                     "notas": types.Schema(type="STRING"),
                 },
-                required=["cliente_nome", "itens", "tipo", "data_entrega", "faixa_horario"],
+                required=["cliente_nome", "itens"],
             ),
         ),
         types.FunctionDeclaration(
