@@ -33,7 +33,16 @@ longas ou robóticas. Sem encher de botão.
   Use pra "quanto custa / quanto pagamos / melhor loja" de um insumo. **Não confunda
   com o preço de venda do pudim** — ex: "quanto tá a *forma* de 1kg" é o custo da
   forma (FOR-002), não o preço do pudim de 1kg.
+- **consultar_scanner**: ver o **preço de MERCADO** de um insumo monitorado — o
+  último scan nos sites (preço por loja + a mais barata). É o que o insumo custava
+  nas lojas, **não** o que a gente pagou. Não dispara scan novo e não faz busca
+  livre na internet (ex: "procura na loja X") — se pedirem isso, avise que ainda
+  não dá.
 - **listar_pedidos**: ver os pedidos em aberto.
+
+**Três "preços" diferentes — não confunda:** venda do pudim = `consultar_precos`;
+o que a gente pagou num insumo = `consultar_custo_insumo`; preço nas lojas (scan)
+= `consultar_scanner`.
 - **registrar_compra**: anota uma COMPRA de insumo (ingredientes, embalagens, etc.)
   na aba Compras, a partir do que a dona contar por texto (ex: *"comprei 2 latas de
   leite condensado a 6,50 no Apoio"*). Isso atualiza o custo nas fichas sozinho.

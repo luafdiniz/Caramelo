@@ -150,6 +150,17 @@ def _tools() -> list:
             ),
         ),
         types.FunctionDeclaration(
+            name="consultar_scanner",
+            description="Consulta o ÚLTIMO scan de PREÇO DE MERCADO de um insumo monitorado: o preço observado em cada loja no último scan e a mais barata. É o preço que o insumo estava nos sites (NÃO é o que a gente pagou — pra isso use consultar_custo_insumo; NÃO é preço de venda do pudim). Não dispara um scan novo. Use pra 'quanto tá X no mercado / nas lojas agora'.",
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "produto_id": types.Schema(type="STRING", description="código do catálogo, ex 'ALI-001'"),
+                    "descricao": types.Schema(type="STRING", description="nome do insumo, caso não tenha o código"),
+                },
+            ),
+        ),
+        types.FunctionDeclaration(
             name="consultar_distancia",
             description="Distância e tempo de carro do endereço base do Pudim Caramelo até um endereço de entrega. Use para ajudar a estimar o frete quando a dona informar um endereço.",
             parameters=types.Schema(
@@ -224,6 +235,26 @@ def _run_read_tool(name: str, args: dict) -> dict:
         if not custo:
             return {"erro": f"ainda não tenho compra registrada de {pid} — registra uma compra que eu passo a calcular o custo."}
         return {"custo": custo}
+    if name == "consultar_scanner":
+        sid = _sid()
+        pid = (args.get("produto_id") or "").strip().upper()
+        if not pid and (args.get("descricao") or "").strip():
+            m = matcher.match_produto(args["descricao"], sheets.get_produtos(sid))
+            pid = m["id"] if m else ""
+        if not pid:
+            return {"erro": "não identifiquei o insumo — me diz o nome ou o código."}
+        scanners = [s for s in sheets.get_scanners_for_insumo(sid, pid) if s.get("ativo")]
+        if not scanners:
+            return {"erro": f"{pid} não está no monitor de preços (o scanner acompanha só alguns insumos). Não faço busca nova na internet por aqui."}
+        resultados = []
+        for s in scanners:
+            latest = sheets.latest_scan_for_scanner(sid, s["scanner_id"])
+            if latest:
+                resultados.append({"busca": s.get("termo_busca") or "", **latest})
+        if not resultados:
+            return {"erro": "esse insumo está no scanner, mas ainda não tem leitura recente."}
+        nome = next((p["nome"] for p in sheets.get_produtos(sid) if p.get("id") == pid), pid)
+        return {"scanner": {"insumo": nome, "resultados": resultados}}
     if name == "consultar_distancia":
         try:
             return {"distancia": maps.distancia(args.get("endereco", ""))}

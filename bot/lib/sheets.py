@@ -7,6 +7,7 @@ Reads Produtos and Fornecedores (for matching) and appends rows to Compras.
 import os
 import re
 import json
+from datetime import datetime, timedelta
 from typing import Optional
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
@@ -136,6 +137,66 @@ def get_custo_insumo(spreadsheet_id: str, produto_id: str, service=None) -> Opti
         "media": round(sum(precos) / len(precos), 2),
         "melhor_loja": loja(cheapest["fornecedor_id"]),
         "melhor_preco": round(cheapest["preco_unitario"], 2),
+    }
+
+
+def get_scanners_for_insumo(spreadsheet_id: str, insumo_id: str, service=None) -> list[dict]:
+    """Scanner_Alertas rows for one insumo (an insumo can have several scanners,
+    e.g. different sizes). Returns [{scanner_id, termo_busca, ativo}]."""
+    service = service or get_service()
+    rows = service.spreadsheets().values().get(
+        spreadsheetId=spreadsheet_id, range="Scanner_Alertas!A2:P"
+    ).execute().get("values", [])
+    iid = (insumo_id or "").strip().upper()
+    out = []
+    for r in rows:
+        if len(r) < 2 or (r[1] or "").strip().upper() != iid:
+            continue
+        out.append({
+            "scanner_id": r[0],
+            "ativo": len(r) > 2 and str(r[2]).strip().upper() == "TRUE",
+            "termo_busca": r[3] if len(r) > 3 else "",
+        })
+    return out
+
+
+def _parse_ts(ts):
+    try:
+        return datetime.fromisoformat(str(ts).replace("Z", "").strip())
+    except (ValueError, TypeError):
+        return None
+
+
+def latest_scan_for_scanner(spreadsheet_id: str, scanner_id: str, service=None,
+                            window_hours: int = 36) -> Optional[dict]:
+    """The latest observed prices for one scanner_id (per site + cheapest), from
+    Precos_Observados. Keeps only the most recent scan round (rows within
+    `window_hours` of the newest). Returns {quando, por_site:{site:preco},
+    melhor_site, melhor_preco} or None if there's no usable reading."""
+    obs = get_precos_observados_by_scanner(spreadsheet_id, scanner_id, service=service)
+    rows = []
+    for o in obs:
+        try:
+            pu = float(str(o.get("preco_unidade") or "0").replace(",", "."))
+        except ValueError:
+            pu = 0.0
+        dt = _parse_ts(o.get("timestamp"))
+        disp = str(o.get("disponivel", "TRUE")).upper() != "FALSE"
+        if pu > 0 and dt and disp:
+            rows.append({"site": o.get("site") or "?", "preco": round(pu, 2), "dt": dt})
+    if not rows:
+        return None
+    newest = max(r["dt"] for r in rows)
+    recent = [r for r in rows if r["dt"] >= newest - timedelta(hours=window_hours)]
+    por_site = {}
+    for r in sorted(recent, key=lambda x: x["dt"]):  # most recent per site wins
+        por_site[r["site"]] = r["preco"]
+    melhor_site = min(por_site, key=por_site.get)
+    return {
+        "quando": newest.strftime("%d/%m %H:%M"),
+        "por_site": por_site,
+        "melhor_site": melhor_site,
+        "melhor_preco": por_site[melhor_site],
     }
 
 
